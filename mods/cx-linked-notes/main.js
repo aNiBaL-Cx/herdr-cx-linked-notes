@@ -1,5 +1,5 @@
 import { View, div } from "gpui-kit";
-import { v_flex, h_flex, TextView, Editor, EditorState } from "gpui-base";
+import { v_flex, h_flex, TextView, Editor, EditorState, InputState, Input } from "gpui-base";
 import { spaces, panes, run, exec, readTextFile, writeTextFile, watchFolder, theme, settings, props, home } from "herdr";
 
 // CX Linked Notes: the Markdown notes linked to the active space by name, from a notes folder: every .md
@@ -10,6 +10,12 @@ import { spaces, panes, run, exec, readTextFile, writeTextFile, watchFolder, the
 // else the nearest notes/ folder above the space folder.
 // Name: an ID such as ABC-123 from the space name, folder or branch; else the worktree folder name,
 // else the branch's last segment (feature/csv-export -> csv-export).
+//
+// No notes yet: Create writes <name>.md, <name>/index.md (props.new_as "folder") or <name>/<name>-index.md
+// ("index") in props.new_in
+// (a folder inside the notes folder), from props.template ({{title}}, {{date}}) or a plain heading.
+//
+// Settings (the panel's Settings button) are saved per project in localStorage and override the same props.
 //
 // Unsaved edits never vanish: saves are compare-and-swap (writeTextFile's expected text), navigation
 // waits for a clean save, and an edit the panel must drop (space switch, pane close) is kept as a
@@ -36,15 +42,41 @@ printf '%s\\0' "$v"
 find "$v" \\( -name .git -o -name .trash -o -name .obsidian \\) -prune -o -type f -name '*.md' -print0 || exit 5
 `;
 
-export function subject() {
+// Settings the panel can edit, with what an empty field means.
+export const FIELDS = [
+  ["vault", "Notes folder", "the nearest notes/ folder above the space"],
+  ["new_in", "New notes in", "the notes folder itself"],
+  ["template", "Template", "none: the note starts with # <name>"],
+];
+
+// The project a space folder belongs to: the repo above /.worktrees/, else the folder itself.
+// ponytail: worktrees outside <repo>/.worktrees/ count as their own project; ask git if that matters.
+export const project = (folder) => (folder.includes("/.worktrees/") ? folder.slice(0, folder.indexOf("/.worktrees/")) : folder);
+
+// The active space on this machine, its folder (empty: home) and its project.
+function here() {
   const s = spaces().find((s) => s.active);
   if (!s || s.machine) return null;
-  const folder = s.folder || home(), base = folder.split("/").pop();
+  const folder = s.folder || home();
+  return { s, folder, project: project(folder) };
+}
+
+// props, overridden by the settings saved from the panel for this project.
+export function config(proj) {
+  let saved = null;
+  try { saved = JSON.parse(localStorage.getItem(`settings:${proj}`)); } catch {}
+  return { ...props(), ...saved };
+}
+
+export function subject() {
+  const h = here();
+  if (!h) return null;
+  const { s, folder } = h, base = folder.split("/").pop();
   const branch = s.branch && !MAIN.has(s.branch) ? s.branch.split("/").pop() : null;
   const id = [s.name, base, s.branch].map((x) => x?.match(ID)?.[0]).find(Boolean);
   const names = [...new Set(id ? [id] : [folder.includes("/.worktrees/") ? base : null, branch].filter(Boolean))];
-  const vault = (props()?.vault ?? "").replace(/^~(?=\/|$)/, home());
-  return names.length ? { names, folder, vault, key: JSON.stringify([vault, folder, names]) } : null;
+  const vault = (config(h.project).vault ?? "").replace(/^~(?=\/|$)/, home());
+  return names.length ? { names, folder, project: h.project, vault, key: JSON.stringify([vault, folder, names]) } : null;
 }
 
 // A path find printed: inside the vault, a .md, no empty, dot or skipped segment.
@@ -63,7 +95,7 @@ export function match(name, root, paths) {
 
 // Index first, then the named folder's notes, then the rest; each labelled from where it lives.
 export function arrange(name, paths) {
-  const rank = (p) => (p.endsWith(`/${name}-index.md`) ? 0 : p.includes(`/${name}/`) ? 1 : 2);
+  const rank = (p) => (p.endsWith(`/${name}-index.md`) || p.endsWith(`/${name}/index.md`) ? 0 : p.includes(`/${name}/`) ? 1 : 2);
   return [...paths].sort((a, b) => rank(a) - rank(b) || a.localeCompare(b)).map((path) => {
     const at = path.lastIndexOf(`/${name}/`);
     const label = (at >= 0 ? path.slice(at + name.length + 2) : path.split("/").pop()).replace(/\.md$/, "");
@@ -84,6 +116,23 @@ export async function findNotes(t) {
     if (found.length) return { root, name, files: arrange(name, found), incomplete };
   }
   return { root, files: [], incomplete };
+}
+
+// new_as values: the new note's path for `name`, relative to new_in.
+export const SHAPES = { note: (n) => `${n}.md`, folder: (n) => `${n}/index.md`, index: (n) => `${n}/${n}-index.md` };
+export const shape = (p, name) => (SHAPES[p.new_as] ?? SHAPES.note)(name);
+
+// Where a new note for `name` goes, or null when props.new_in leaves the notes folder.
+export function newNote(root, name, p) {
+  const path = [root, p.new_in?.replace(/\/+$/, ""), shape(p, name)].filter(Boolean).join("/");
+  const dir = path.slice(0, path.lastIndexOf("/"));
+  return inside(root, path) && !/[\u0000-\u001f\u007f]/.test(path) ? { dir, path } : null;
+}
+
+// Obsidian's core template variables: {{title}} and {{date}} (YYYY-MM-DD, local time).
+export function fill(template, title, now = new Date()) {
+  const date = [now.getFullYear(), now.getMonth() + 1, now.getDate()].map((n) => String(n).padStart(2, "0")).join("-");
+  return template.replaceAll("{{title}}", title).replaceAll("{{date}}", date);
 }
 
 export const frontmatter = /^---\r?\n[\s\S]*?\r?\n---[ \t]*(?:\r?\n|$)/;
@@ -116,7 +165,7 @@ export default class LinkedNotes extends View {
   async load(cx) {
     const gen = ++this.gen, t = subject();
     this.leave();
-    this.files = []; this.warning = null;
+    this.files = []; this.warning = null; this.offer = null;
     this.message = t ? "Looking for notes…" : "No task, ticket or branch name in this space.";
     cx.notify();
     if (!t) return;
@@ -126,9 +175,36 @@ export default class LinkedNotes extends View {
     this.title(); // after an await: the pane isn't listed yet while init runs
     this.message = found.error ?? (found.files.length ? null : `No notes for ${t.names.join(" or ")} in ${found.root}`);
     this.files = found.files ?? [];
+    this.offer = found.error || this.files.length ? null : { root: found.root, name: t.names[0], project: t.project };
     this.warning = found.incomplete ? `Search incomplete: ${found.incomplete}` : null;
     cx.notify();
     if (this.files.length) await this.show(this.files[0].path, cx);
+  }
+
+  // Creates the missing note (never over an existing file: expected null), then opens it in the editor.
+  async create(cx) {
+    const offer = this.offer, gen = this.gen, p = config(offer?.project);
+    if (!offer) return;
+    const at = newNote(offer.root, offer.name, p);
+    if (!at) { this.message = `Can't create a note there: new_in must be a folder inside ${offer.root}.`; return; }
+    try {
+      let text = `# ${offer.name}\n`;
+      if (p.template) {
+        const file = p.template.replace(/^~(?=\/|$)/, home());
+        const template = await readTextFile(file.startsWith("/") ? file : `${offer.root}/${file}`);
+        if (template === null) throw new Error(`template not found: ${p.template}`);
+        text = fill(template, offer.name);
+      }
+      const r = await exec("mkdir", ["-p", "--", at.dir]);
+      if (r.code) throw new Error(r.stderr.trim() || `mkdir exit ${r.code}`);
+      await writeTextFile(at.path, text, null);
+    } catch (e) {
+      if (gen === this.gen) this.message = `Could not create the note: ${errorText(e)}`;
+      return;
+    }
+    if (gen !== this.gen) return;
+    await this.load(cx);
+    if (this.doc?.path === at.path && !this.doc.editor) this.edit(this.doc);
   }
 
   // Drops the shown document without asking (space switch, pane close). An unsaved edit is kept as a
@@ -277,6 +353,41 @@ export default class LinkedNotes extends View {
     } catch (e) { this.message = `Could not open Obsidian: ${errorText(e)}`; }
   }
 
+  openSettings() {
+    const proj = here()?.project;
+    if (!proj) { this.message = "Settings need a space on this computer."; return; }
+    const c = config(proj);
+    this.form = { project: proj, as: c.new_as in SHAPES ? c.new_as : "note",
+      inputs: Object.fromEntries(FIELDS.map(([k, , placeholder]) => [k, InputState.new({ value: c[k] ?? "", placeholder })])) };
+  }
+
+  closeSettings(save) {
+    if (save) {
+      const s = { new_as: this.form.as };
+      for (const [k] of FIELDS) s[k] = this.form.inputs[k].value().trim();
+      localStorage.setItem(`settings:${this.form.project}`, JSON.stringify(s)); // a changed vault changes subject().key: render reloads
+    }
+    for (const i of Object.values(this.form.inputs)) i.release();
+    this.form = null;
+  }
+
+  settings(t) {
+    const f = this.form, choice = (as, label) => div().id(`tn-as-${as}`).px(8).py(2).rounded(6).cursor_pointer().text_size(12)
+      .text_color(f.as === as ? t.foreground : t.dim).when(f.as === as, (s) => s.bg(t.border))
+      .on_click((_e, cx) => { f.as = as; cx.notify(); }).child(label);
+    return v_flex().id("tn-settings").flex_1().min_h(0).overflow_y_scrollbar().p(14).gap(10)
+      .child(div().text_size(12).text_color(t.dim).child(`For the project in ${f.project.replace(home(), "~")} and its worktrees.`))
+      .children(FIELDS.map(([k, label]) => v_flex().gap(4).child(div().text_size(12).text_color(t.dim).child(label))
+        .child(Input.new(f.inputs[k]).h(30).px(8).rounded(6).border_1().border_color(t.border).bg(t.background).text_size(12))))
+      .child(v_flex().gap(4).child(div().text_size(12).text_color(t.dim).child("Create as"))
+        .child(h_flex().flex_wrap().gap(4).children(Object.keys(SHAPES).map((as) => choice(as, shape({ new_as: as }, "<name>"))))))
+      .child(div().text_size(12).text_color(t.dim)
+        .child("A leading ~ means your home folder. New notes in and Template are relative to the notes folder; Template may also start with ~ or /. In the template, {{title}} becomes the name and {{date}} today's date."))
+      .child(h_flex().gap(4)
+        .child(this.button("tn-settings-save", "Save settings", t, () => this.closeSettings(true)))
+        .child(this.button("tn-settings-cancel", "Cancel", t, () => this.closeSettings(false))));
+  }
+
   button(id, label, t, onClick) {
     return div().id(id).px(8).py(2).rounded(6).cursor_pointer().text_size(12).text_color(t.muted).hover((s) => s.bg(t.border))
       .on_click((_e, cx) => { cx.spawn(async (cx) => { await onClick(cx); cx.notify(); }); }).child(label);
@@ -304,19 +415,23 @@ export default class LinkedNotes extends View {
         .when(Boolean(doc), (el) => el
           .child(this.button("tn-mode", editing ? "View" : "Edit", t, async (cx) => { if (editing) await this.view(cx); else this.edit(doc); }))
           .when(editing, (el) => el.child(this.button("tn-save", doc.saving ? "Saving…" : this.dirty(doc) ? "Save •" : "Save", t, (cx) => this.save(doc, cx))))
-          .child(this.button("tn-obsidian", "Obsidian ↗", t, () => this.obsidian()))))
-      .when(this.files.length > 1, (el) => el.child(h_flex().flex_none().flex_wrap().gap(4).px(10).py(6).border_b(1).border_color(t.border)
+          .child(this.button("tn-obsidian", "Obsidian ↗", t, () => this.obsidian())))
+        .child(this.button("tn-settings-open", this.form ? "Close settings" : "Settings", t, () => (this.form ? this.closeSettings(false) : this.openSettings()))))
+      .when(Boolean(this.form), (el) => el.child(this.settings(t)))
+      .when(this.files.length > 1 && !this.form, (el) => el.child(h_flex().flex_none().flex_wrap().gap(4).px(10).py(6).border_b(1).border_color(t.border)
         .children(this.files.map((f, i) => div().id(`tn-file-${i}`).px(8).py(2).rounded(6).cursor_pointer().text_size(12)
           .text_color(f.path === doc?.path ? t.foreground : t.dim).when(f.path === doc?.path, (s) => s.bg(t.border))
           .on_click((_e, cx) => { cx.spawn((cx) => this.navigate(f.path, cx)); })
           .child(f.label)))))
-      .children(notes.map((m, i) => div().id(`tn-note-${i}`).px(14).py(8).text_size(12).text_color(t.dim).child(m)))
-      .when(Boolean(status), (el) => el.child(h_flex().id("tn-status").px(14).py(8).gap(4).items_center().text_size(12).text_color(t.foreground)
+      .children((this.form ? [] : notes).map((m, i) => div().id(`tn-note-${i}`).px(14).py(8).text_size(12).text_color(t.dim).child(m)))
+      .when(Boolean(this.offer) && !this.form, (el) => el.child(h_flex().px(10).child(this.button("tn-create",
+        `Create ${shape(config(this.offer.project), this.offer.name)}`, t, (cx) => this.create(cx)))))
+      .when(Boolean(status) && !this.form, (el) => el.child(h_flex().id("tn-status").px(14).py(8).gap(4).items_center().text_size(12).text_color(t.foreground)
         .child(div().flex_1().min_w(0).child(status[0]))
         .when(doc?.conflict === "changed", (el) => el.child(this.button("tn-overwrite", "Overwrite", t, (cx) => this.overwrite(cx))))
         .when(Boolean(status?.[1]), (el) => el.child(this.button("tn-discard", "Discard edit", t, (cx) => this.discard(cx))))))
-      .when(Boolean(doc) && !editing, (el) => el.child(v_flex().id("tn-body").flex_1().min_h(0).overflow_y_scrollbar().p(14)
+      .when(Boolean(doc) && !editing && !this.form, (el) => el.child(v_flex().id("tn-body").flex_1().min_h(0).overflow_y_scrollbar().p(14)
         .child(TextView.markdown("tn-md", doc.base.replace(frontmatter, "")).selectable(true))))
-      .when(editing, (el) => el.child(Editor.new(doc.editor).font_family(settings().font_family).text_size(13).flex_1().min_h(0)));
+      .when(editing && !this.form, (el) => el.child(Editor.new(doc.editor).font_family(settings().font_family).text_size(13).flex_1().min_h(0)));
   }
 }

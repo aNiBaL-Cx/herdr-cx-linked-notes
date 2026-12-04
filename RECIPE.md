@@ -11,12 +11,14 @@ Top to bottom, in a mod pane opened with `pane.split`:
 1. **Header**: 36px tall, 10px side padding, with a 1px bottom border in `theme().border`.
    - Left: the shown file's name, semibold and truncated.
    - Right: text buttons at 12px in `theme().muted`, with 8px × 2px padding, 6px corners and a `theme().border` background on hover.
-   - The buttons are `Edit` (or `View` while editing), then `Save` while editing (`Save •` with unsaved changes, `Saving…` while writing), then `Obsidian ↗`.
+   - The buttons are `Edit` (or `View` while editing), then `Save` while editing (`Save •` with unsaved changes, `Saving…` while writing), then `Obsidian ↗`, then `Settings` (`Close settings` while open), always shown.
+   - Settings replaces everything under the header with a form: text inputs `Notes folder` (`vault`), `New notes in` (`new_in`) and `Template` (`template`), each with a placeholder saying what empty means; a `Create as` choice of `<name>.md` / `<name>/index.md` / `<name>/<name>-index.md` (`new_as`: `note`, `folder`, `index`); a help line; `Save settings` and `Cancel`.
 2. **Note strip**, only with two or more notes: wrapped chips at 12px, 4px gap, 10px × 6px padding, with a 1px bottom border.
    - Each chip shows the note's path inside the named folder without `.md` (`ABC-123-plan`, `runs/r1/results`). A note outside the folder shows its file name (`ABC-123 kickoff`).
    - Control characters in names show as `?`.
    - The shown note's chip has `theme().foreground` text on a `theme().border` background; the others are `theme().dim`.
-3. **Message lines**: 12px `theme().dim` text with 14px × 8px padding. They cover search state ("Looking for notes…", "No notes for ABC-123 in /path", "Search incomplete: …") and Obsidian failures.
+3. **Message lines**: 12px `theme().dim` text with 14px × 8px padding. They cover search state ("Looking for notes…", "No notes for ABC-123 in /path", "Search incomplete: …"), Obsidian failures and note creation failures.
+   - Under "No notes for …", a `Create <path>` button naming the file it will write (`<name>.md`, `<name>/index.md` or `<name>/<name>-index.md`).
 4. **Status line**, for the shown note's state: conflict, failed save, outside change while dirty, recovered draft. It carries `Overwrite` and/or `Discard edit` buttons.
 5. **Body**: the note as Markdown (`TextView.markdown`, selectable), with 14px padding, scrolling, and the YAML frontmatter hidden (LF or CRLF).
    - While editing, the body is a full-height `Editor` with `language: "markdown"`, the terminal font (`settings().font_family`) at 13px, and theme syntax colors: `heading` ansi4, `strong` ansi3, `emphasis` ansi5, `code` ansi2, `quote` dim, `list` ansi6, `link` dim.
@@ -33,8 +35,13 @@ Top to bottom, in a mod pane opened with `pane.split`:
   - A missing folder shows "Notes folder not found". No `notes` folder shows a hint to set `props.vault`.
 - **Notes.** One `find` lists every `.md` in the vault, pruning `.git`, `.trash` and `.obsidian` at any depth and not following symlinks. It prints NUL-separated paths.
   - JS keeps only paths inside the vault, then matches literally: a folder segment equal to the name, or a file named `<name>.md`, `<name>-…`, `<name>_…` or `<name> …`.
-  - Sort order: `<name>-index.md` first, then notes inside a `<name>/` folder, then the rest, alphabetically within each group. The first note opens.
+  - Sort order: `<name>-index.md` or `<name>/index.md` first, then notes inside a `<name>/` folder, then the rest, alphabetically within each group. The first note opens.
   - A `find` error (an unreadable folder) shows "Search incomplete: …" and still lists what was found.
+- **Settings.** Kept per project: the space folder up to `/.worktrees/`, else the whole folder (empty: `home()`). The form names the project and starts from the effective settings: `props()` overridden by `localStorage` `settings:<project>`. Save stores the trimmed values there; Cancel drops the form. A changed `vault` changes the load key, so the panel reloads. Inputs are released when the form closes.
+- **Create.** Offered when the search worked and found nothing; it uses the first name candidate.
+  - Path: `<notes folder>/<props.new_in>/` plus `<name>.md` (`new_as` `note` or unset), `<name>/index.md` (`folder`) or `<name>/<name>-index.md` (`index`). The path must pass the same check as found notes (inside the folder, no empty, `.`, `..` or skipped segment), else "new_in must be a folder inside …".
+  - Text: `props.template` (`~` expanded; relative paths start from the notes folder) with `{{title}}` replaced by the name and `{{date}}` by today's `YYYY-MM-DD`. Without a template: `# <name>`. A missing template shows "template not found" and creates nothing.
+  - `mkdir -p` makes the folders, then `writeTextFile(path, text, null)` writes only if the file doesn't exist. The panel reloads and opens the new note in the editor.
 - **Space switch** reloads the panel. The load is started from `cx.timer.after(0, …)`, not from `render`.
 - **Clicking a chip** first saves an unsaved edit. If the save fails or a conflict is open, the click does nothing.
 - **Edit** creates and focuses the editor. **View** saves, then shows the formatted note, but stays in the editor if the save failed. Leaving the editor (blur) saves.
@@ -84,5 +91,6 @@ Top to bottom, in a mod pane opened with `pane.split`:
 - Editing the shown note in another program updates the formatted view within a moment.
 - Edit, type, close the pane (with saving failing), reopen: the edit comes back as a recovered draft.
 - Obsidian ↗ opens the shown note in Obsidian.
+- With no notes for the name, `Create …` writes the note from the template in `new_in` and opens it in the editor. A file that appeared meanwhile is never overwritten.
 - A space with no ID, worktree or branch name shows "No task, ticket or branch name in this space". A name with no notes shows "No notes for … in …".
 - With Obsidian absent, everything but Obsidian ↗ works, and Obsidian ↗ shows "Could not open Obsidian: …".

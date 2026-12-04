@@ -29,3 +29,15 @@ export const EditorState = {
     return e;
   },
 };
+
+// A text input state: tests set its text with `set_value()`.
+export const inputs = [];
+export const InputState = {
+  new(opts = {}) {
+    let text = opts.value ?? "", released = false;
+    const i = { opts, value: () => text, set_value: (v) => { text = v; }, on: () => true, release: () => { released = true; return true; }, get released() { return released; } };
+    inputs.push(i);
+    return i;
+  },
+};
+export const Input = { new: () => element() };

@@ -420,3 +420,112 @@ test("the pane is titled Linked Notes unless the person named it", async () => {
   await mount();
   assert.deepEqual(H.runs, [["pane.rename", { pane: "p1", name: "Linked Notes" }]]);
 });
+
+// --- creating a missing note --------------------------------------------------------------------
+
+test("create: a missing note is made from the template and opens in the editor", async () => {
+  const root = makeVault({ "Templates/ticket.md": "# {{title}}\nCreated {{date}}\n", "Other/XYZ-9.md": "" });
+  H.props = { vault: root, template: "Templates/ticket.md" }; H.spaces = [space("ABC-7")];
+  const view = await mount();
+  assert.equal(label(view, "tn-create"), "Create ABC-7.md");
+  await click(view, "tn-create");
+  const file = join(root, "ABC-7.md"), text = readFileSync(file, "utf8");
+  assert.match(text, /^# ABC-7\nCreated \d{4}-\d{2}-\d{2}\n$/);
+  assert.equal(view.doc.path, file);
+  assert.ok(editor(view), "editor open");
+  assert.equal(view.offer, null);
+});
+
+test("create: new_as folder writes <name>/index.md inside new_in, listed first", async () => {
+  const root = makeVault({ "Inbox/ABC-7 kickoff.md": "# kickoff\n" });
+  H.props = { vault: root, new_in: "Tickets/", new_as: "folder" }; H.spaces = [space("ABC-7")];
+  const view = await mount();
+  assert.ok(view.doc.path.endsWith("ABC-7 kickoff.md"), "existing note shown, no offer");
+  assert.equal(view.offer, null);
+
+  const empty = makeVault({});
+  H.props = { vault: empty, new_in: "Tickets", new_as: "folder" }; H.spaces = [space("ABC-8")];
+  const v2 = await mount();
+  assert.equal(label(v2, "tn-create"), "Create ABC-8/index.md");
+  await click(v2, "tn-create");
+  assert.equal(readFileSync(join(empty, "Tickets/ABC-8/index.md"), "utf8"), "# ABC-8\n");
+  assert.equal(v2.files[0].label, "index");
+
+  H.props = { vault: empty, new_in: "Tickets", new_as: "index" }; H.spaces = [space("ABC-9")];
+  const v3 = await mount();
+  assert.equal(label(v3, "tn-create"), "Create ABC-9/ABC-9-index.md");
+  await click(v3, "tn-create");
+  assert.equal(readFileSync(join(empty, "Tickets/ABC-9/ABC-9-index.md"), "utf8"), "# ABC-9\n");
+});
+
+test("create: refuses a folder outside the notes folder, a missing template and an existing file", async () => {
+  const root = makeVault({});
+  H.spaces = [space("ABC-7")];
+  H.props = { vault: root, new_in: "../out" };
+  let view = await mount();
+  await click(view, "tn-create");
+  assert.match(view.message, /new_in must be a folder inside/);
+  assert.ok(!existsSync(join(dirname(root), "out")));
+
+  H.props = { vault: root, template: "nope.md" };
+  view = await mount();
+  await click(view, "tn-create");
+  assert.match(view.message, /template not found: nope.md/);
+  assert.ok(!existsSync(join(root, "ABC-7.md")));
+
+  H.props = { vault: root };
+  view = await mount();
+  writeFileSync(join(root, "ABC-7.md"), "theirs\n"); // appears after the search
+  await click(view, "tn-create");
+  assert.match(view.message, /Could not create the note: .*changed outside Herdr/);
+  assert.equal(readFileSync(join(root, "ABC-7.md"), "utf8"), "theirs\n");
+});
+
+// --- settings ---------------------------------------------------------------------------------------
+
+test("settings: saved from the panel, they override props and reload the panel", async () => {
+  const first = makeVault({}), second = makeVault({ "Templates/t.md": "# {{title}} from t\n" });
+  H.props = { vault: first }; H.spaces = [space("ABC-7")];
+  const view = await mount();
+  assert.match(view.message, new RegExp(`No notes for ABC-7 in ${first}`));
+  await click(view, "tn-settings-open");
+  const fields = Object.fromEntries(Object.entries(view.form.inputs));
+  assert.equal(fields.vault.value(), first, "form starts from props");
+  fields.vault.set_value(` ${second} `);
+  fields.new_in.set_value("Tickets");
+  fields.template.set_value("Templates/t.md");
+  await click(view, "tn-as-folder");
+  await click(view, "tn-settings-save");
+  assert.equal(view.form, null);
+  assert.ok(Object.values(fields).every((i) => i.released), "inputs released");
+  await until(() => view.message?.includes(second), "reload with the new folder");
+  assert.equal(label(view, "tn-create"), "Create ABC-7/index.md");
+  await click(view, "tn-create");
+  assert.equal(readFileSync(join(second, "Tickets/ABC-7/index.md"), "utf8"), "# ABC-7 from t\n");
+
+  await click(view, "tn-settings-open");
+  view.form.inputs.vault.set_value("/elsewhere");
+  await click(view, "tn-settings-cancel");
+  assert.equal(JSON.parse(localStorage.getItem("settings:/work/ABC-7")).vault, second, "cancel keeps the saved settings");
+});
+
+test("settings: kept per project, shared by the project's worktrees", async () => {
+  const mine = makeVault({}), base = makeVault({});
+  H.props = { vault: base };
+  localStorage.setItem("settings:/repo", JSON.stringify({ vault: mine }));
+  H.spaces = [space("ABC-7", { folder: "/repo/.worktrees/ABC-7" })];
+  assert.equal(subject().vault, mine, "a worktree uses its repo's settings");
+  H.spaces = [space("ABC-7", { folder: "/repo" })];
+  assert.equal(subject().vault, mine, "the repo itself too");
+  H.spaces = [space("ABC-7", { folder: "/other" })];
+  assert.equal(subject().vault, base, "another project keeps props");
+
+  H.spaces = [space("ABC-7", { folder: "/other/.worktrees/ABC-7" })];
+  const view = await mount();
+  await click(view, "tn-settings-open");
+  assert.equal(view.form.project, "/other");
+  view.form.inputs.new_in.set_value("Inbox");
+  await click(view, "tn-settings-save");
+  assert.equal(JSON.parse(localStorage.getItem("settings:/other")).new_in, "Inbox");
+  assert.equal(JSON.parse(localStorage.getItem("settings:/repo")).new_in, undefined);
+});
