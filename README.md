@@ -36,6 +36,40 @@ Point the panel at your notes folder in the key binding's `props`. A leading `~`
 
 Without `vault`, the panel uses the nearest folder named `notes` above the space's folder. For example, `~/projects/my-project/notes` is found for a space in `~/projects/my-project/.worktrees/ABC-123`. That `notes` folder may be a symlink, so each project can point at its own notes.
 
+## Optional: a Notes button in the tab bar
+
+The mod can't add a button by itself: Herdr's tab bars only draw Files and Changes, and Herdr's own layouts and mods are read-only. To get a **Notes** button that shows and hides the panel, clone a layout and its tab bar, then edit both clones.
+
+1. Clone your layout and the tab bar mod it uses (`tabs` here; `sheet-tabs` works the same way):
+
+   ```sh
+   herdr-app do layout.clone '{"name":"main","as":"my-layout"}'
+   herdr-app do mod.clone '{"name":"tabs","as":"my-tabs"}'
+   ```
+
+2. In `~/.config/herdr-app/layouts/my-layout.json`, point the tab bar block at `my-tabs`. Then add a hidden `notes` block to the row that holds the terminals, after the `panel` block. To use a specific notes folder, add `"props": { "vault": "~/notes" }` to `content`.
+
+   ```json
+   { "id": "notes", "type": "block", "content": { "mod": "cx-linked-notes" }, "size": { "px": 420 }, "min": 280, "max": 900, "hidden": true }
+   ```
+
+3. In `~/.config/herdr-app/mods/my-tabs/main.js`, add the button before the Files button (`.when(enabled.includes("files"), …)`):
+
+   ```js
+   .when(Boolean(find(root, "notes")), el => {
+     const on = !find(root, "notes").hidden;
+     return el.child(h_flex().id("panel-notes").h(26).px(8).gap(5).flex_none().items_center().rounded(6)
+       .text_size(12).bg(on ? t.selected : t.chrome).text_color(on ? t.foreground : t.muted)
+       .hover(s => s.bg(t.hover)).on_mouse_down("left", stop)
+       .on_click(() => run("layout.toggle", { id: "notes" }))
+       .child(svg("mods/workspace-chrome/file-text.svg").size(14)).child("Notes"));
+   })
+   ```
+
+4. Run `herdr-app check mods/my-tabs`.
+
+Clones never update with Herdr. After a Herdr update, re-clone if you want its tab bar changes, then repeat steps 2 and 3.
+
 ## Note discovery
 
 The panel looks for one name from the active space, in this order:
