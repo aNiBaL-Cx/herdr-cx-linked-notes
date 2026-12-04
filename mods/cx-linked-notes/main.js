@@ -1,4 +1,4 @@
-import { View, div } from "gpui-kit";
+import { View, div, svg } from "gpui-kit";
 import { v_flex, h_flex, TextView, Editor, EditorState, InputState, Input } from "gpui-base";
 import { spaces, panes, run, exec, readTextFile, writeTextFile, watchFolder, theme, settings, props, home } from "herdr";
 
@@ -16,6 +16,8 @@ import { spaces, panes, run, exec, readTextFile, writeTextFile, watchFolder, the
 // (a folder inside the notes folder), from props.template ({{title}}, {{date}}) or a plain heading.
 //
 // Settings (the panel's Settings button) are saved per project in localStorage and override the same props.
+// Creating and editing notes are off unless allow_create / allow_edit is true: Obsidian may write the
+// same file at the same time.
 //
 // Unsaved edits never vanish: saves are compare-and-swap (writeTextFile's expected text), navigation
 // waits for a clean save, and an edit the panel must drop (space switch, pane close) is kept as a
@@ -25,6 +27,8 @@ const MOD = "cx-linked-notes", TITLE = "Linked Notes";
 const ID = /[A-Z][A-Z0-9]+-\d+/;
 const MAIN = new Set(["main", "master", "develop", "HEAD"]);
 const SKIP = new Set([".git", ".trash", ".obsidian"]);
+// Herdr's shipped workspace-chrome mod carries these Lucide icons.
+const icon = (name, size = 13) => svg(`mods/workspace-chrome/${name}.svg`).size(size).flex_none();
 
 // $1 vault ("" = the nearest notes/ above $2), $2 space folder. Prints the vault's physical path, then
 // every .md under it, each NUL-terminated. Never follows symlinks inside the vault. Names are matched
@@ -44,9 +48,9 @@ find "$v" \\( -name .git -o -name .trash -o -name .obsidian \\) -prune -o -type 
 
 // Settings the panel can edit, with what an empty field means.
 export const FIELDS = [
-  ["vault", "Notes folder", "the nearest notes/ folder above the space"],
-  ["new_in", "New notes in", "the notes folder itself"],
-  ["template", "Template", "none: the note starts with # <name>"],
+  ["vault", "Notes folder", "the nearest notes/ folder above the space", "folder"],
+  ["new_in", "New notes in", "the notes folder itself", "folder-plus"],
+  ["template", "Template", "none: the note starts with # <name>", "file-text"],
 ];
 
 // The project a space folder belongs to: the repo above /.worktrees/, else the folder itself.
@@ -184,7 +188,7 @@ export default class LinkedNotes extends View {
   // Creates the missing note (never over an existing file: expected null), then opens it in the editor.
   async create(cx) {
     const offer = this.offer, gen = this.gen, p = config(offer?.project);
-    if (!offer) return;
+    if (!offer || p.allow_create !== true) return;
     const at = newNote(offer.root, offer.name, p);
     if (!at) { this.message = `Can't create a note there: new_in must be a folder inside ${offer.root}.`; return; }
     try {
@@ -204,7 +208,7 @@ export default class LinkedNotes extends View {
     }
     if (gen !== this.gen) return;
     await this.load(cx);
-    if (this.doc?.path === at.path && !this.doc.editor) this.edit(this.doc);
+    if (this.doc?.path === at.path && !this.doc.editor && p.allow_edit === true) this.edit(this.doc);
   }
 
   // Drops the shown document without asking (space switch, pane close). An unsaved edit is kept as a
@@ -358,12 +362,14 @@ export default class LinkedNotes extends View {
     if (!proj) { this.message = "Settings need a space on this computer."; return; }
     const c = config(proj);
     this.form = { project: proj, as: c.new_as in SHAPES ? c.new_as : "note",
+      allow: { allow_create: c.allow_create === true, allow_edit: c.allow_edit === true },
       inputs: Object.fromEntries(FIELDS.map(([k, , placeholder]) => [k, InputState.new({ value: c[k] ?? "", placeholder })])) };
+    this.form.inputs.vault.focus(); // keys reach the form's Escape handler only through a focused field
   }
 
   closeSettings(save) {
     if (save) {
-      const s = { new_as: this.form.as };
+      const s = { new_as: this.form.as, ...this.form.allow };
       for (const [k] of FIELDS) s[k] = this.form.inputs[k].value().trim();
       localStorage.setItem(`settings:${this.form.project}`, JSON.stringify(s)); // a changed vault changes subject().key: render reloads
     }
@@ -372,25 +378,45 @@ export default class LinkedNotes extends View {
   }
 
   settings(t) {
+    const heading = (glyph, label) => h_flex().gap(6).items_center().text_size(12).text_color(t.dim).child(icon(glyph)).child(label);
     const f = this.form, choice = (as, label) => div().id(`tn-as-${as}`).px(8).py(2).rounded(6).cursor_pointer().text_size(12)
       .text_color(f.as === as ? t.foreground : t.dim).when(f.as === as, (s) => s.bg(t.border))
       .on_click((_e, cx) => { f.as = as; cx.notify(); }).child(label);
-    return v_flex().id("tn-settings").flex_1().min_h(0).overflow_y_scrollbar().p(14).gap(10)
-      .child(div().text_size(12).text_color(t.dim).child(`For the project in ${f.project.replace(home(), "~")} and its worktrees.`))
-      .children(FIELDS.map(([k, label]) => v_flex().gap(4).child(div().text_size(12).text_color(t.dim).child(label))
-        .child(Input.new(f.inputs[k]).h(30).px(8).rounded(6).border_1().border_color(t.border).bg(t.background).text_size(12))))
-      .child(v_flex().gap(4).child(div().text_size(12).text_color(t.dim).child("Create as"))
+    // Like Herdr's prompt and confirm: Cancel then a solid primary button, bottom right.
+    const action = (id, label, primary, onClick) => h_flex().id(id).h(30).px(12).items_center().rounded(8).border_1()
+      .border_color(primary ? t.solid : t.input).bg(primary ? t.solid : t.raised).text_color(primary ? t.solid_foreground : t.foreground)
+      .text_size(12).font_medium().cursor_pointer().hover((s) => s.opacity(0.88)).on_click((_e, cx) => { onClick(); cx.notify(); }).child(label);
+    return v_flex().id("tn-settings").flex_1().min_h(0)
+      .on_key_down((e, cx) => { if (e.keystroke === "escape") { this.closeSettings(false); cx.stop_propagation(); cx.notify(); } })
+      .child(v_flex().id("tn-settings-body").flex_1().min_h(0).overflow_y_scrollbar().p(14).gap(10)
+      .child(v_flex().id("tn-settings-project").gap(2)
+        .child(h_flex().gap(6).items_center().text_size(13).font_semibold().text_color(t.foreground)
+          .child(icon("git-branch", 14)).child(`Project: ${f.project.replace(home(), "~")}`))
+        .child(div().text_size(12).text_color(t.dim).child("These settings apply to this folder and its worktrees."))
+        .when(f.project !== here()?.project, (el) => el.child(div().id("tn-settings-elsewhere").text_size(12).text_color(t.ansi3)
+          .child("The shown space is in another project: saving still changes the project above."))))
+      .child(v_flex().gap(4).child(heading("circle-check", "Allow"))
+        .child(div().text_size(12).text_color(t.dim).child("Off by default: Obsidian may write the same note at the same time."))
+        .child(h_flex().flex_wrap().gap(4).children([["allow_create", "Create notes"], ["allow_edit", "Edit notes"]].map(([k, label]) =>
+          h_flex().id(`tn-${k}`).gap(4).items_center().px(8).py(2).rounded(6).cursor_pointer().text_size(12)
+            .text_color(f.allow[k] ? t.foreground : t.dim).when(f.allow[k], (s) => s.bg(t.border))
+            .on_click((_e, cx) => { f.allow[k] = !f.allow[k]; cx.notify(); }).child(icon(f.allow[k] ? "check" : "x")).child(label)))))
+      .children(FIELDS.map(([k, label, , glyph]) => v_flex().gap(4).child(heading(glyph, label))
+        .child(Input.new(f.inputs[k]).h(30).px(8).rounded(8).border_1().border_color(t.input).bg(t.background).text_size(12))))
+      .child(v_flex().gap(4).child(heading("layers", "Create as"))
         .child(h_flex().flex_wrap().gap(4).children(Object.keys(SHAPES).map((as) => choice(as, shape({ new_as: as }, "<name>"))))))
       .child(div().text_size(12).text_color(t.dim)
-        .child("A leading ~ means your home folder. New notes in and Template are relative to the notes folder; Template may also start with ~ or /. In the template, {{title}} becomes the name and {{date}} today's date."))
-      .child(h_flex().gap(4)
-        .child(this.button("tn-settings-save", "Save settings", t, () => this.closeSettings(true)))
-        .child(this.button("tn-settings-cancel", "Cancel", t, () => this.closeSettings(false))));
+        .child("A leading ~ means your home folder. New notes in and Template are relative to the notes folder; Template may also start with ~ or /. In the template, {{title}} becomes the name and {{date}} today's date.")))
+      .child(h_flex().flex_none().px(14).py(10).gap(8).items_center().border_t(1).border_color(t.border)
+        .child(div().flex_1().text_size(11).text_color(t.dim).child("Esc to cancel"))
+        .child(action("tn-settings-cancel", "Cancel", false, () => this.closeSettings(false)))
+        .child(action("tn-settings-save", "Save", true, () => this.closeSettings(true))));
   }
 
-  button(id, label, t, onClick) {
-    return div().id(id).px(8).py(2).rounded(6).cursor_pointer().text_size(12).text_color(t.muted).hover((s) => s.bg(t.border))
-      .on_click((_e, cx) => { cx.spawn(async (cx) => { await onClick(cx); cx.notify(); }); }).child(label);
+  button(id, label, t, onClick, glyph) {
+    return h_flex().id(id).gap(4).items_center().px(8).py(2).rounded(6).cursor_pointer().text_size(12).text_color(t.muted).hover((s) => s.bg(t.border))
+      .on_click((_e, cx) => { cx.spawn(async (cx) => { await onClick(cx); cx.notify(); }); })
+      .when(Boolean(glyph), (el) => el.child(icon(glyph))).child(label);
   }
 
   // [text, offers Discard (and Overwrite on a conflict)] for the shown document, or null.
@@ -407,16 +433,17 @@ export default class LinkedNotes extends View {
     const key = subject()?.key ?? null;
     // Host calls (exec, file reads) don't run inside render, and a spawned body starts there: defer the load.
     if (key !== this.key) { this.key = key; cx.timer.after(0, (cx) => { cx.spawn((cx) => this.load(cx)); }); }
-    const t = theme(), doc = this.doc, editing = Boolean(doc?.editor), status = this.status(doc);
+    const t = theme(), doc = this.doc, editing = Boolean(doc?.editor), status = this.status(doc), p = config(here()?.project);
     const notes = [this.message, this.warning].filter(Boolean);
     return v_flex().id(MOD).size_full().min_h(0).overflow_hidden().text_color(t.foreground).text_size(13)
       .child(h_flex().h(36).flex_none().px(10).gap(4).items_center().border_b(1).border_color(t.border)
+        .child(icon("file-text", 14))
         .child(div().flex_1().min_w(0).truncate().font_semibold().child(doc?.path.split("/").pop() ?? TITLE))
         .when(Boolean(doc), (el) => el
-          .child(this.button("tn-mode", editing ? "View" : "Edit", t, async (cx) => { if (editing) await this.view(cx); else this.edit(doc); }))
-          .when(editing, (el) => el.child(this.button("tn-save", doc.saving ? "Saving…" : this.dirty(doc) ? "Save •" : "Save", t, (cx) => this.save(doc, cx))))
+          .when(editing || p.allow_edit === true, (el) => el.child(this.button("tn-mode", editing ? "View" : "Edit", t, async (cx) => { if (editing) await this.view(cx); else this.edit(doc); }, editing ? "file-text" : "square-pen")))
+          .when(editing, (el) => el.child(this.button("tn-save", doc.saving ? "Saving…" : this.dirty(doc) ? "Save •" : "Save", t, (cx) => this.save(doc, cx), "check")))
           .child(this.button("tn-obsidian", "Obsidian ↗", t, () => this.obsidian())))
-        .child(this.button("tn-settings-open", this.form ? "Close settings" : "Settings", t, () => (this.form ? this.closeSettings(false) : this.openSettings()))))
+        .child(this.button("tn-settings-open", this.form ? "Close settings" : "Settings", t, () => (this.form ? this.closeSettings(false) : this.openSettings()), this.form ? "x" : "settings")))
       .when(Boolean(this.form), (el) => el.child(this.settings(t)))
       .when(this.files.length > 1 && !this.form, (el) => el.child(h_flex().flex_none().flex_wrap().gap(4).px(10).py(6).border_b(1).border_color(t.border)
         .children(this.files.map((f, i) => div().id(`tn-file-${i}`).px(8).py(2).rounded(6).cursor_pointer().text_size(12)
@@ -424,12 +451,12 @@ export default class LinkedNotes extends View {
           .on_click((_e, cx) => { cx.spawn((cx) => this.navigate(f.path, cx)); })
           .child(f.label)))))
       .children((this.form ? [] : notes).map((m, i) => div().id(`tn-note-${i}`).px(14).py(8).text_size(12).text_color(t.dim).child(m)))
-      .when(Boolean(this.offer) && !this.form, (el) => el.child(h_flex().px(10).child(this.button("tn-create",
-        `Create ${shape(config(this.offer.project), this.offer.name)}`, t, (cx) => this.create(cx)))))
+      .when(Boolean(this.offer) && p.allow_create === true && !this.form, (el) => el.child(h_flex().px(10).child(this.button("tn-create",
+        `Create ${shape(p, this.offer.name)}`, t, (cx) => this.create(cx), p.new_as in { folder: 1, index: 1 } ? "folder-plus" : "plus"))))
       .when(Boolean(status) && !this.form, (el) => el.child(h_flex().id("tn-status").px(14).py(8).gap(4).items_center().text_size(12).text_color(t.foreground)
         .child(div().flex_1().min_w(0).child(status[0]))
         .when(doc?.conflict === "changed", (el) => el.child(this.button("tn-overwrite", "Overwrite", t, (cx) => this.overwrite(cx))))
-        .when(Boolean(status?.[1]), (el) => el.child(this.button("tn-discard", "Discard edit", t, (cx) => this.discard(cx))))))
+        .when(Boolean(status?.[1]), (el) => el.child(this.button("tn-discard", "Discard edit", t, (cx) => this.discard(cx), "x")))))
       .when(Boolean(doc) && !editing && !this.form, (el) => el.child(v_flex().id("tn-body").flex_1().min_h(0).overflow_y_scrollbar().p(14)
         .child(TextView.markdown("tn-md", doc.base.replace(frontmatter, "")).selectable(true))))
       .when(editing && !this.form, (el) => el.child(Editor.new(doc.editor).font_family(settings().font_family).text_size(13).flex_1().min_h(0)));

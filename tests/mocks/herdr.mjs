@@ -27,7 +27,8 @@ const host = (fn) => (...a) => { if (globalThis.__rendering) throw new Error("ho
 export const spaces = () => H.spaces;
 export const panes = () => H.panes ?? [];
 export const run = host((name, args) => { (H.runs ??= []).push([name, args]); return null; });
-export const props = () => H.props;
+// Tests run with creating and editing allowed unless a test sets them false.
+export const props = () => ({ allow_create: true, allow_edit: true, ...H.props });
 export const home = () => H.home;
 export const exec = host((...a) => H.exec(...a));
 export const readTextFile = host((path) => H.read(path));

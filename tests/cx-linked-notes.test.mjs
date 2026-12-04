@@ -49,6 +49,7 @@ function deferred() {
 const cx = {
   errors: [], rendering: false,
   notify() { if (cx.rendering) throw new Error("notify during render"); },
+  stop_propagation() {},
   // Like GPUI: calls the body at once and adopts its promise.
   spawn(fn) { const p = (async () => fn(cx))(); p.catch((e) => cx.errors.push(e)); return p; },
   sleep: () => new Promise(() => {}),
@@ -507,6 +508,16 @@ test("settings: saved from the panel, they override props and reload the panel",
   view.form.inputs.vault.set_value("/elsewhere");
   await click(view, "tn-settings-cancel");
   assert.equal(JSON.parse(localStorage.getItem("settings:/work/ABC-7")).vault, second, "cancel keeps the saved settings");
+
+  await click(view, "tn-settings-open");
+  const vault = view.form.inputs.vault;
+  assert.ok(vault.focused, "the first field has focus");
+  vault.set_value("/elsewhere");
+  render(view);
+  UI.keys.get("tn-settings")({ keystroke: "escape" }, cx);
+  assert.equal(view.form, null, "Escape cancels");
+  assert.ok(vault.released);
+  assert.equal(JSON.parse(localStorage.getItem("settings:/work/ABC-7")).vault, second);
 });
 
 test("settings: kept per project, shared by the project's worktrees", async () => {
@@ -524,8 +535,36 @@ test("settings: kept per project, shared by the project's worktrees", async () =
   const view = await mount();
   await click(view, "tn-settings-open");
   assert.equal(view.form.project, "/other");
+  render(view);
+  assert.ok(!UI.labels.has("tn-settings-elsewhere"), "no warning in its own project");
+  H.spaces = [space("ABC-7", { folder: "/repo/.worktrees/ABC-7" })];
+  assert.equal(view.form.project, "/other", "the form stays on its project after a space switch");
+  assert.match(label(view, "tn-settings-elsewhere"), /another project/);
   view.form.inputs.new_in.set_value("Inbox");
   await click(view, "tn-settings-save");
   assert.equal(JSON.parse(localStorage.getItem("settings:/other")).new_in, "Inbox");
   assert.equal(JSON.parse(localStorage.getItem("settings:/repo")).new_in, undefined);
+});
+
+test("flags: creating and editing are off unless allowed, and the form turns them on", async () => {
+  const root = makeVault({ "ABC-1.md": "# one\n" });
+  H.props = { vault: root, allow_create: false, allow_edit: false }; H.spaces = [space("ABC-1")];
+  const view = await mount();
+  UI.clicks.clear(); render(view);
+  assert.ok(!UI.clicks.has("tn-mode"), "no Edit button");
+  H.spaces = [space("ABC-2")];
+  render(view);
+  await until(() => view.message?.startsWith("No notes for ABC-2"), "reload");
+  UI.clicks.clear(); render(view);
+  assert.ok(view.offer && !UI.clicks.has("tn-create"), "no Create button");
+  await view.create(cx);
+  assert.ok(!existsSync(join(root, "ABC-2.md")), "create refuses");
+
+  await click(view, "tn-settings-open");
+  await click(view, "tn-allow_create");
+  await click(view, "tn-allow_edit");
+  await click(view, "tn-settings-save");
+  await click(view, "tn-create");
+  await until(() => view.doc?.editor, "created note opens in the editor");
+  assert.equal(readFileSync(join(root, "ABC-2.md"), "utf8"), "# ABC-2\n");
 });

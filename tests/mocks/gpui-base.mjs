@@ -35,7 +35,7 @@ export const inputs = [];
 export const InputState = {
   new(opts = {}) {
     let text = opts.value ?? "", released = false;
-    const i = { opts, value: () => text, set_value: (v) => { text = v; }, on: () => true, release: () => { released = true; return true; }, get released() { return released; } };
+    const i = { opts, value: () => text, set_value: (v) => { text = v; }, on: () => true, focus: () => { i.focused = true; }, release: () => { released = true; return true; }, get released() { return released; } };
     inputs.push(i);
     return i;
   },

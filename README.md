@@ -8,9 +8,9 @@ A [Herdr](https://herdr.dev) desktop mod that shows the Markdown notes linked to
 
 - **Automatic linking.** The panel takes a name from the space (an ID such as `ABC-123`, the worktree folder or the branch) and finds the notes with that name.
 - **Every related note.** It lists every `.md` in a folder with that name, plus notes named after it elsewhere in the notes folder, as one-click tabs.
-- **Preview and editing.** Notes show as formatted Markdown, and a built-in Markdown editor edits them in place.
+- **Preview and editing.** Notes show as formatted Markdown, and a built-in Markdown editor edits them in place, once you allow it.
 - **Safe saving.** Saves never overwrite changes made elsewhere, and unsaved edits are never dropped.
-- **Create a missing note.** With no notes yet, one click creates `<name>.md`, `<name>/index.md` or `<name>/<name>-index.md` from your template.
+- **Create a missing note.** Once you allow it, with no notes yet, one click creates `<name>.md`, `<name>/index.md` or `<name>/<name>-index.md` from your template.
 - **Live updates.** Notes reload when another program changes them.
 - **Optional Obsidian integration.** One click opens the note in Obsidian. Without Obsidian, everything else works the same.
 
@@ -29,7 +29,7 @@ A [Herdr](https://herdr.dev) desktop mod that shows the Markdown notes linked to
 
 ## Configuration
 
-The easiest way: click **Settings** in the panel's header. It edits the notes folder, where new notes go, the template, and the new note's file name. **Save settings** applies them at once. Settings are kept per project, in Herdr's storage for this mod, and override the same `props`. A project is the repository folder above `.worktrees/`, so a repo and all its worktrees share settings; any other space folder is its own project. Worktrees kept outside `<repo>/.worktrees/` count as separate projects.
+The easiest way: click **Settings** in the panel's header. It edits whether the panel may create and edit notes, the notes folder, where new notes go, the template, and the new note's file name. **Save** applies them at once; **Cancel** or `Escape` drops your changes. Settings are kept per project, in Herdr's storage for this mod, and override the same `props`. A project is the repository folder above `.worktrees/`, so a repo and all its worktrees share settings; any other space folder is its own project. Worktrees kept outside `<repo>/.worktrees/` count as separate projects.
 
 You can also set them in the key binding's (or layout block's) `props`. Point the panel at your notes folder with `vault`. A leading `~` means your home folder, and a relative path starts from your home folder.
 
@@ -39,16 +39,20 @@ You can also set them in the key binding's (or layout block's) `props`. Point th
 
 Without `vault`, the panel uses the nearest folder named `notes` above the space's folder. For example, `~/projects/my-project/notes` is found for a space in `~/projects/my-project/.worktrees/ABC-123`. That `notes` folder may be a symlink, so each project can point at its own notes.
 
+### Creating and editing are off by default
+
+The panel only reads notes until you turn on **Create notes** (`allow_create`) and **Edit notes** (`allow_edit`) in **Settings**, or set them to `true` in `props`. They are off because Obsidian may write the same note at the same time. Saves never overwrite a change made elsewhere, but you then have to choose between the two versions.
+
 ## Creating a note
 
-When the panel finds no notes, it shows a **Create** button under the message. The note gets the first name the panel looked for, opens in the editor, and is never written over an existing file. Three optional settings control it, in **Settings** or as `props`:
+With `allow_create` on, when the panel finds no notes, it shows a **Create** button under the message. The note gets the first name the panel looked for, opens in the editor (with `allow_edit` on), and is never written over an existing file. Three optional settings control it, in **Settings** or as `props`:
 
 - `new_in`: the folder for new notes, relative to the notes folder (default: the notes folder itself). It must stay inside the notes folder.
 - `new_as`: `"note"` (default) creates `<name>.md`; `"folder"` creates `<name>/index.md`; `"index"` creates `<name>/<name>-index.md`.
 - `template`: a Markdown file to start from. A leading `~` means your home folder; a relative path starts from the notes folder. `{{title}}` becomes the name and `{{date}}` today's date (`YYYY-MM-DD`). Without a template, the note starts with `# <name>`.
 
 ```json
-"props": { "vault": "~/notes", "new_in": "Tickets", "new_as": "folder", "template": "Templates/ticket.md" }
+"props": { "vault": "~/notes", "allow_create": true, "allow_edit": true, "new_in": "Tickets", "new_as": "folder", "template": "Templates/ticket.md" }
 ```
 
 ## Optional: a Notes button in the tab bar
