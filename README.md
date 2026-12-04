@@ -1,0 +1,95 @@
+# CX Linked Notes
+
+A [Herdr](https://herdr.dev) desktop mod that shows the Markdown notes linked to your active workspace. Open a space for `ABC-123` or `feature/csv-export`, press `cmd-shift-o`, and the notes about it open in a pane beside your terminals. You can read them, edit them in place, or open them in Obsidian.
+
+![CX Linked Notes](preview.png)
+
+## Features
+
+- **Automatic linking.** The panel takes a name from the space (an ID such as `ABC-123`, the worktree folder or the branch) and finds the notes with that name.
+- **Every related note.** It lists every `.md` in a folder with that name, plus notes named after it elsewhere in the notes folder, as one-click tabs.
+- **Preview and editing.** Notes show as formatted Markdown, and a built-in Markdown editor edits them in place.
+- **Safe saving.** Saves never overwrite changes made elsewhere, and unsaved edits are never dropped.
+- **Live updates.** Notes reload when another program changes them.
+- **Optional Obsidian integration.** One click opens the note in Obsidian. Without Obsidian, everything else works the same.
+
+## Requirements
+
+- The Herdr desktop app.
+- macOS or Linux, with `sh` and `find`. Both the BSD and the GNU versions work.
+- A folder of Markdown notes. Any folder works: an Obsidian vault, a folder in a repository, a synced folder.
+- Optional: Obsidian, for the **Obsidian ↗** button.
+
+## Installation
+
+1. Copy `mods/cx-linked-notes/` into `~/.config/herdr-app/mods/`.
+2. Merge the binding in `keys.json` into `~/.config/herdr-app/keys.json`. It binds `cmd-shift-o`; change the key if you use it for something else.
+3. In a space, press `cmd-shift-o`.
+
+## Configuration
+
+Point the panel at your notes folder in the key binding's `props`. A leading `~` means your home folder, and a relative path starts from your home folder.
+
+```json
+"cmd-shift-o": { "command": "pane.split", "args": { "direction": "right", "mod": "cx-linked-notes", "props": { "vault": "~/notes" } } }
+```
+
+Without `vault`, the panel uses the nearest folder named `notes` above the space's folder. For example, `~/projects/my-project/notes` is found for a space in `~/projects/my-project/.worktrees/ABC-123`. That `notes` folder may be a symlink, so each project can point at its own notes.
+
+## Note discovery
+
+The panel looks for one name from the active space, in this order:
+
+1. An ID such as `ABC-123` (letters, a dash, digits), taken from the space name, then its folder name, then its branch.
+2. If there is no ID, the worktree folder's name, for a space under a `.worktrees/` folder.
+3. If that finds no notes, the last part of the branch (`feature/csv-export` gives `csv-export`). `main`, `master` and `develop` are ignored.
+
+It then lists, from anywhere in the notes folder:
+
+- every `.md` file under a folder with exactly that name, subfolders included;
+- every note whose file name is the name, or the name followed by `-`, `_` or a space: `ABC-123.md`, `ABC-123-plan.md`, `ABC-123 kickoff.md`.
+
+Names match exactly, so `ABC-12` never shows `ABC-123` notes. `<name>-index.md` comes first, then the rest of that folder, then notes found elsewhere. Folders named `.git`, `.trash` or `.obsidian` are skipped at any depth. Symlinks inside the notes folder are not followed, so every note shown lives inside it.
+
+## Editing and saving
+
+- Click a note's tab to show it. **Edit** opens the Markdown editor, and **View** shows the formatted note again.
+- The panel saves when you click **Save**, leave the editor, switch notes or click **View**. The button shows `Save •` while there are unsaved changes and `Saving…` while it writes.
+- When a save fails, your edit stays in the editor, and the panel won't switch notes until you save again or discard the edit.
+- If you switch spaces or close the pane with unsaved edits, the panel keeps them as a draft and tries to save them. If that save fails, the draft comes back the next time the note opens, ready to save or discard.
+
+## External changes and conflicts
+
+- When another program changes the shown note, the panel reloads it, unless you have unsaved edits. With unsaved edits it keeps your text and warns you.
+- A save writes only if the file still holds the version you started from. If the file changed in the meantime, nothing is written. The panel then offers **Overwrite** (replace the file with your edit) or **Discard edit** (load the version on disk).
+
+## Obsidian integration
+
+**Obsidian ↗** opens the shown note through an `obsidian://open?path=…` link, with `open` on macOS or `xdg-open` on Linux. It works when the notes folder is, or is inside, a vault Obsidian knows. If Obsidian isn't installed, the button shows an error and the rest of the panel is unaffected.
+
+## Known limitations
+
+- Notes larger than 1 MiB can't be opened: Herdr's file API refuses them, and the panel says so.
+- Spaces on remote machines are not supported.
+- Notes are linked by file and folder name only, not by links, tags or frontmatter.
+- The YAML frontmatter is hidden in the formatted view and shown in the editor.
+- Drafts are stored in Herdr's storage for this mod (`~/.config/herdr-app/data/`), separately for each `props` value. A pane opened with another `vault` setting doesn't see them.
+- After a crash or a forced quit, an edit made since the last save or draft can be lost.
+- The pane follows the active space. Herdr gives a mod no way to know which space owns its pane.
+
+## Development
+
+```sh
+node --import ./tests/register.mjs --test tests/*.test.mjs   # regression tests (Node 22 or later)
+herdr-app check mods/cx-linked-notes                          # load the mod once in Herdr
+```
+
+The search tests run the real search script on temporary folders. The panel tests drive the view through mocked Herdr modules (`tests/mocks/`). Herdr's renderer is checked by hand: see "Done when" in [RECIPE.md](RECIPE.md), which is also the technical specification for rebuilding the mod.
+
+## Author
+
+Made by [aNiBaL-Cx](https://github.com/aNiBaL-Cx).
+
+## License
+
+[MIT](LICENSE).

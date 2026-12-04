@@ -1,0 +1,5 @@
+{
+  "global": {
+    "cmd-shift-o": { "command": "pane.split", "args": { "direction": "right", "mod": "cx-linked-notes" } }
+  }
+}
