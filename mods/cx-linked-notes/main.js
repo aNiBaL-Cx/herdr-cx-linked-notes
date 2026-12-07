@@ -235,8 +235,15 @@ export default class LinkedNotes extends View {
     this.gen = 0; this.op = 0; this.files = []; this.doc = null; this.last = new Map(); this.memo = new Map(); this.ids = new Map();
     // During init the terminal this pane was split from still has focus: resolving now remembers it.
     const t = this.current();
-    this.key = t?.key ?? null;
+    this.key = this.seen = t?.key ?? null;
     cx.spawn((cx) => this.load(cx, t));
+    // Herdr 0.1.20 does not re-render a mod when focus moves between terminals (observed; AGENTS.md says it
+    // does). Each second, compare the context key from cheap host reads; on a change, render handles it
+    // (load, or the Switch notice while busy). No search per tick.
+    if (!checking()) this.poll = cx.timer.every(1000, (cx) => {
+      const key = this.current()?.key ?? null;
+      if (key !== this.seen) { this.seen = key; cx.notify(); }
+    });
   }
 
   current() { return subject(this.last, this.memo, this.ids); }
@@ -284,7 +291,7 @@ export default class LinkedNotes extends View {
     await this.load(cx, t);
   }
 
-  async close() { await this.leave(); }
+  async close() { this.poll?.cancel(); await this.leave(); }
 
   // Names this mod's unnamed panes, so the header reads "Linked Notes" rather than the mod ID.
   title() {
