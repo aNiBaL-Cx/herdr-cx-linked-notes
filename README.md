@@ -6,6 +6,8 @@ A [Herdr](https://herdr.dev) desktop mod that shows the Markdown notes linked to
 
 ![A ticket note open in the panel beside a terminal](preview.png)
 
+*The panel in a customised layout. The **Notes** button in the tab bar is optional and comes from your own layout: see [Optional: a Notes button in the tab bar](#optional-a-notes-button-in-the-tab-bar).*
+
 ## Features
 
 - **Automatic linking.** The panel follows the focused terminal: it takes a name from the terminal's folder, its branch or the space (an ID such as `ABC-123`, the worktree folder or the branch) and finds the notes with that name.
