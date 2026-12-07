@@ -64,6 +64,10 @@ export const FIELDS = [
 // ponytail: worktrees outside <repo>/.worktrees/ count as their own project; ask git if that matters.
 export const project = (folder) => (folder.includes("/.worktrees/") ? folder.slice(0, folder.indexOf("/.worktrees/")) : folder);
 
+// Where the nearest notes/ is looked up from, for the load key: a folder inside <repo>/.worktrees/<name>
+// counts as that worktree (not the repo: a worktree may hold its own notes/), anything else as itself.
+export const tree = (folder) => folder.match(/^.*?\/\.worktrees\/[^/]+/)?.[0] ?? folder;
+
 // The active space on this machine, its folder (empty: home) and its project.
 function here() {
   const s = spaces().find((s) => s.active);
@@ -126,7 +130,7 @@ export function subject(last = new Map(), memo = new Map()) {
     if (!found.length) return null;
     hint = `Showing notes for ${found.join(" or ")}: the terminal's folder has no task name.`;
   }
-  return { names: found, folder, project: proj, vault, hint, key: JSON.stringify([vault, vault ? "" : project(folder), found]) };
+  return { names: found, folder, project: proj, vault, hint, key: JSON.stringify([vault, vault ? "" : tree(folder), found]) };
 }
 
 // A path find printed: inside the vault, a .md, no empty, dot or skipped segment.

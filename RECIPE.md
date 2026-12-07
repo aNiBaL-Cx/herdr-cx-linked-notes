@@ -40,7 +40,7 @@ Top to bottom, in a mod pane opened with `pane.split`:
   - With no ID, the candidates are the worktree folder name, then the branch's last `/` segment unless the branch is `main`, `master`, `develop` or `HEAD`.
   - The first candidate with notes wins.
   - **No candidate** (a terminal in `/tmp`, a repo on `main`): the space's last names and the folder that gave them, else the names of the space folder (worktree name, ID). A dim line says "Showing notes for X: the terminal's folder has no task name." With neither: "No task, ticket or branch name in this space."
-- **Load key.** `[vault, vault ? "" : project(folder), names]`. With a vault, a `cd` that keeps the names, or focus moving to the Notes pane, never reloads. Without a vault the nearest `notes/` depends on the folder, so its project stays in the key.
+- **Load key.** `[vault, vault ? "" : tree(folder), names]`. With a vault, a `cd` that keeps the names, or focus moving to the Notes pane, never reloads. Without a vault the nearest `notes/` depends on the folder, so the folder stays in the key: `tree()` cuts a folder inside `<repo>/.worktrees/<name>` to that worktree, never to the repo, because a worktree may hold its own `notes/` (a repo and a worktree nested in it are different lookups).
 - **Notes folder.** `props().vault` (an Obsidian vault or any folder), with a leading `~` expanded by `home()` and relative paths starting from home. Without it: the nearest folder holding `notes` above the context folder, ending at `/`.
   - The vault is resolved to its physical path (`cd -P`), so note paths match Obsidian's vault paths.
   - A missing folder shows "Notes folder not found". No `notes` folder shows a hint to set `props.vault`.
