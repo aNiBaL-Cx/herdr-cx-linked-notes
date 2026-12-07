@@ -6,15 +6,18 @@ A [Herdr](https://herdr.dev) desktop mod that shows the Markdown notes linked to
 
 ![A ticket note open in the panel beside a terminal](preview.png)
 
+*The panel in a customised layout. The **Notes** button in the tab bar is optional and comes from your own layout: see [Optional: a Notes button in the tab bar](#optional-a-notes-button-in-the-tab-bar).*
+
 ## Features
 
-- **Automatic linking.** The panel takes a name from the space (an ID such as `ABC-123`, the worktree folder or the branch) and finds the notes with that name.
+- **Automatic linking.** The panel follows the focused terminal: it takes a name from the terminal's folder, its branch or the space (an ID such as `ABC-123`, the worktree folder or the branch) and finds the notes with that name.
 - **Every related note.** It lists every `.md` in a folder with that name, plus notes named after it elsewhere in the notes folder, as one-click tabs.
 - **Preview and editing.** Notes show as formatted Markdown, and a built-in Markdown editor edits them in place, once you allow it.
 - **Safe saving.** Saves never overwrite changes made elsewhere, and unsaved edits are never dropped.
 - **Create a missing note.** Once you allow it, with no notes yet, one click creates `<name>.md`, `<name>/index.md` or `<name>/<name>-index.md` from your template.
 - **Live updates.** Notes reload when another program changes them.
 - **Optional Obsidian integration.** One click opens the note in Obsidian. Without Obsidian, everything else works the same.
+- **Fits narrow panes.** Below 360 px the header buttons show icons only; hover any button, or the title, for what it does or the note's full path.
 
 ## Requirements
 
@@ -33,11 +36,19 @@ To install by hand:
 2. Merge the binding in `keys.json` into `~/.config/herdr-app/keys.json`. It binds `cmd-shift-o`; change the key if you use it for something else.
 3. In a space, press `cmd-shift-o`.
 
+To remove the mod, see [Uninstall](#uninstall). Tested with Herdr 0.1.20.
+
 ## Configuration
 
 ![The Settings form](docs/settings.png)
 
-The easiest way: click **Settings** in the panel's header. It edits whether the panel may create and edit notes, the notes folder, where new notes go, the template, and the new note's file name. **Save** applies them at once; **Cancel** or `Escape` drops your changes. Settings are kept per project, in Herdr's storage for this mod, and override the same `props`. A project is the repository folder above `.worktrees/`, so a repo and all its worktrees share settings; any other space folder is its own project. Worktrees kept outside `<repo>/.worktrees/` count as separate projects.
+The easiest way: click **Settings** in the panel's header. It edits whether the panel may create and edit notes, the notes folder, where new notes go, the template, and the new note's file name. **Save** applies them at once; **Cancel** or `Escape` drops your changes. Settings are kept per project:
+
+- **How saved settings and `props` combine.** Before a project's first Save, every panel uses its own `props`. **Save** stores all six fields (`vault`, `new_in`, `template`, `new_as`, `allow_create`, `allow_edit`), including empty ones, and each saved field replaces the same `props` value. So after the first Save, no panel's `props` applies in that project any more, even a field you left empty: an empty `vault` means the nearest `notes/` folder, whatever `props.vault` says. To make a panel follow its `props` again, delete the project's key from `shared.json` while Herdr is closed. `props` still apply in every project without saved settings.
+- A project is a git repository: the repository and all its worktrees share settings, wherever the worktrees live (`<repo>/.worktrees/`, `~/.herdr/worktrees/`, a sibling folder). A space folder git says is outside any repository is its own project. If `git` itself fails (not installed, an unsafe repository, an old git without `--path-format`), the panel uses `props` only, says so under the note, and **Settings** shows git's error; it asks again on the next space change or Settings click. Remote spaces have no settings (they are not supported).
+- Every Notes panel of a project sees the same settings, whatever its `props`. They are stored in Herdr's shared state (`~/.config/herdr-app/shared.json`, key `cx-linked-notes.settings.v1:<repository folder>`).
+- Between panels, the last save wins. A panel shows another panel's save the next time Herdr redraws it (when you focus it, or switch space or project), and the form always opens on the current value. A changed notes folder also shows within about a second. If another panel saved while your form was open, **Save** shows its settings and lets you **Reload form** or **Overwrite**.
+- Versions before shared settings kept them per panel `props`, in Herdr's storage for this mod. Those values are kept, never deleted. Each panel imports its old value once, only when the project has no shared settings yet. If its old value differs from the shared one, the panel keeps the shared one and says so once; **Settings > Use this panel's old settings** puts the old value back into the form, and **Save** keeps it.
 
 You can also set them in the key binding's (or layout block's) `props`. Point the panel at your notes folder with `vault`. A leading `~` means your home folder, and a relative path starts from your home folder.
 
@@ -45,7 +56,7 @@ You can also set them in the key binding's (or layout block's) `props`. Point th
 "cmd-shift-o": { "command": "pane.split", "args": { "direction": "right", "mod": "cx-linked-notes", "props": { "vault": "~/notes" } } }
 ```
 
-Without `vault`, the panel uses the nearest folder named `notes` above the space's folder. For example, `~/projects/my-project/notes` is found for a space in `~/projects/my-project/.worktrees/ABC-123`. That `notes` folder may be a symlink, so each project can point at its own notes.
+Without `vault`, the panel uses the nearest folder named `notes` above the terminal's folder. For example, `~/projects/my-project/notes` is found for a space in `~/projects/my-project/.worktrees/ABC-123`. That `notes` folder may be a symlink, so each project can point at its own notes.
 
 ### Creating and editing are off by default
 
@@ -101,11 +112,15 @@ Clones never update with Herdr. After a Herdr update, re-clone if you want its t
 
 ## Note discovery
 
-The panel looks for one name from the active space, in this order:
+The panel follows the focused terminal of the active space. When you click into the panel or another mod, it keeps the terminal you used last in that space. With no terminal used yet, it takes a terminal in the current tab, then any tab, then the space's folder.
 
-1. An ID such as `ABC-123` (letters, a dash, digits), taken from the space name, then its folder name, then its branch.
-2. If there is no ID, the worktree folder's name, for a space under a `.worktrees/` folder.
+It looks for one name, in this order:
+
+1. An ID such as `ABC-123` (letters, a dash, digits), taken from the terminal's folder name (or its worktree folder), then its git branch, then the space name.
+2. If there is no ID, the worktree folder's name, for a folder under `.worktrees/`.
 3. If that finds no notes, the last part of the branch (`feature/csv-export` gives `csv-export`). `main`, `master` and `develop` are ignored.
+
+When the terminal's folder gives no name (for example `/tmp`, or a repository on `main`), the panel keeps the last name it had in that space and says so in a dim line.
 
 It then lists, from anywhere in the notes folder:
 
@@ -121,7 +136,8 @@ Names match exactly, so `ABC-12` never shows `ABC-123` notes. `<name>-index.md` 
 - Click a note's tab to show it. **Edit** opens the Markdown editor, and **View** shows the formatted note again.
 - The panel saves when you click **Save**, leave the editor, switch notes or click **View**. The button shows `Save •` while there are unsaved changes and `Saving…` while it writes.
 - When a save fails, your edit stays in the editor, and the panel won't switch notes until you save again or discard the edit.
-- If you switch spaces or close the pane with unsaved edits, the panel keeps them as a draft and tries to save them. If that save fails, the draft comes back the next time the note opens, ready to save or discard.
+- While the editor or Settings is open, or a save conflict is unresolved, the panel stays on the note when you switch spaces or terminals. It shows "New context: …" with a **Switch** button, which saves first. Closing the editor or Settings also switches.
+- If you close the pane with unsaved edits, the panel keeps them as a draft and tries to save them. If that save fails, the draft comes back the next time the note opens, ready to save or discard.
 
 ## External changes and conflicts
 
@@ -135,25 +151,44 @@ Names match exactly, so `ABC-12` never shows `ABC-123` notes. `<name>-index.md` 
 ## Known limitations
 
 - Notes larger than 1 MiB can't be opened: Herdr's file API refuses them, and the panel says so.
-- Spaces on remote machines are not supported.
+- Spaces on remote machines are not supported: the panel says so and shows no local notes.
 - Notes are linked by file and folder name only, not by links, tags or frontmatter.
 - The YAML frontmatter is hidden in the formatted view and shown in the editor.
 - Drafts are stored in Herdr's storage for this mod (`~/.config/herdr-app/data/`), separately for each `props` value. A pane opened with another `vault` setting doesn't see them.
 - After a crash or a forced quit, an edit made since the last save or draft can be lost.
 - The pane follows the active space. Herdr gives a mod no way to know which space owns its pane.
+- After `git switch` in place, the branch Herdr reports can lag for up to about 2 minutes, or until the next `cd`.
 
 ## Uninstall
 
-Run `./install.sh --uninstall`. It removes the link only if it points to this repository. Remove the `cmd-shift-o` binding from `~/.config/herdr-app/keys.json` yourself. A copied folder is yours to delete.
+1. Run `./install.sh --uninstall`. It removes the link only if it points to this repository. A copied folder is yours to delete.
+2. Remove the `cmd-shift-o` binding for `cx-linked-notes` from `~/.config/herdr-app/keys.json`, and any layout block that uses the mod.
+3. Optional: with Herdr closed, delete the `cx-linked-notes.settings.v1:<repository folder>` keys from `~/.config/herdr-app/shared.json`. They hold the per-project settings.
+4. Optional: delete `~/.config/herdr-app/data/cx-linked-notes/`. It holds unsaved drafts, legacy settings and migration markers. Your notes are never touched.
+
+## Troubleshooting
+
+- **"No notes/ folder above this space":** set `vault` in Settings or in the key binding's `props`.
+- **"No task, ticket or branch name in this space":** name the space or the terminal's folder after an ID such as `ABC-123`, or switch to a feature branch. See [Note discovery](#note-discovery).
+- **No Edit or Create button:** both are off by default. Turn them on in Settings.
+- **"Not saved: this note changed on disk":** another program wrote the note. Choose **Overwrite** or **Discard edit**.
+- **The Obsidian button shows an error:** Obsidian must be installed, and the notes folder must be inside a vault it knows.
+- **The key does nothing:** another binding may use `cmd-shift-o`, or `keys.json` has a syntax error. Run `herdr-app check` on the mod folder.
 
 ## Development
 
 ```sh
-node --import ./tests/register.mjs --test tests/*.test.mjs   # regression tests (Node 22 or later)
-herdr-app check mods/cx-linked-notes                          # load the mod once in Herdr
+npm test                # regression tests, no dependencies (Node 22 or later)
+npm run typecheck       # type-checks the mod against Herdr's declarations
+sh tests/install.test.sh   # install.sh cases with a fake herdr-app (also: SH=dash dash tests/install.test.sh)
+herdr-app check mods/cx-linked-notes   # load the mod once in Herdr
 ```
 
 The search tests run the real search script on temporary folders. The panel tests drive the view through mocked Herdr modules (`tests/mocks/`). Herdr's renderer is checked by hand: see "Done when" in [RECIPE.md](RECIPE.md), which is also the technical specification for rebuilding the mod.
+
+`npm run typecheck` runs `scripts/typecheck.sh`. It copies `herdr.d.ts` and `gpui-kit.d.ts` from `$HERDR_APP_HOME` (default `~/.config/herdr-app`) into `mods/cx-linked-notes/`, where git ignores them, then runs `tsc` with `--strict false`. It needs Node, network access for `npx` to fetch TypeScript 5, and an installed Herdr that provides the two files. Some reported errors are known: Herdr's typings declare `theme()` as `Record<string, string>` but color setters want `` `#${string}` ``, and `settings().font_family` is `unknown`.
+
+CI (`.github/workflows/test.yml`) runs `npm test` on Node 22 and 24. It does not type-check, because the `.d.ts` files are not in the repository.
 
 ## Author
 
