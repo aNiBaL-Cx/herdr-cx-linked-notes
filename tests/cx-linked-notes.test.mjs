@@ -469,6 +469,7 @@ test("create: a missing note is made from the template and opens in the editor",
   const view = await mount();
   assert.equal(label(view, "tn-create"), "Create ABC-7.md");
   await click(view, "tn-create");
+  await until(() => editor(view), "created note open");
   const file = join(root, "ABC-7.md"), text = readFileSync(file, "utf8");
   assert.match(text, /^# ABC-7\nCreated \d{4}-\d{2}-\d{2}\n$/);
   assert.equal(view.doc.path, file);
@@ -488,6 +489,7 @@ test("create: new_as folder writes <name>/index.md inside new_in, listed first",
   const v2 = await mount();
   assert.equal(label(v2, "tn-create"), "Create ABC-8/index.md");
   await click(v2, "tn-create");
+  await until(() => v2.files[0], "created note listed");
   assert.equal(readFileSync(join(empty, "Tickets/ABC-8/index.md"), "utf8"), "# ABC-8\n");
   assert.equal(v2.files[0].label, "index");
 
@@ -495,6 +497,7 @@ test("create: new_as folder writes <name>/index.md inside new_in, listed first",
   const v3 = await mount();
   assert.equal(label(v3, "tn-create"), "Create ABC-9/ABC-9-index.md");
   await click(v3, "tn-create");
+  await until(() => editor(v3), "created note open");
   assert.equal(readFileSync(join(empty, "Tickets/ABC-9/ABC-9-index.md"), "utf8"), "# ABC-9\n");
 });
 
@@ -504,12 +507,14 @@ test("create: refuses a folder outside the notes folder, a missing template and 
   H.props = { vault: root, new_in: "../out" };
   let view = await mount();
   await click(view, "tn-create");
+  await until(() => view.message, "refusal shown");
   assert.match(view.message, /new_in must be a folder inside/);
   assert.ok(!existsSync(join(dirname(root), "out")));
 
   H.props = { vault: root, template: "nope.md" };
   view = await mount();
   await click(view, "tn-create");
+  await until(() => view.message, "refusal shown");
   assert.match(view.message, /template not found: nope.md/);
   assert.ok(!existsSync(join(root, "ABC-7.md")));
 
@@ -517,6 +522,7 @@ test("create: refuses a folder outside the notes folder, a missing template and 
   view = await mount();
   writeFileSync(join(root, "ABC-7.md"), "theirs\n"); // appears after the search
   await click(view, "tn-create");
+  await until(() => view.message, "refusal shown");
   assert.match(view.message, /Could not create the note: .*changed outside Herdr/);
   assert.equal(readFileSync(join(root, "ABC-7.md"), "utf8"), "theirs\n");
 });
