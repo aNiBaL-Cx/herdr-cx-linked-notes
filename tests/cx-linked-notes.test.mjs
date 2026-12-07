@@ -233,7 +233,7 @@ test("6. typing during a save stays unsaved and is saved before navigation", asy
   assert.equal(label(view, "tn-save"), "Save •");
   await click(view, "tn-file-1");
   assert.equal(readFileSync(file, "utf8"), "v2");
-  assert.ok(view.doc.path.endsWith("ABC-1-plan.md"));
+  await until(() => view.doc.path.endsWith("ABC-1-plan.md"), "plan shown");
 });
 
 test("7. a watcher reload cannot replace an edit typed while it read the file", async () => {
@@ -247,9 +247,8 @@ test("7. a watcher reload cannot replace an edit typed while it read the file", 
   await settle();
   editor(view).type("mine");
   held.resolve("theirs");
-  await settle();
+  await until(() => view.doc.changed, "reload noticed the outside change");
   assert.equal(editor(view).value(), "mine");
-  assert.ok(view.doc.changed);
 });
 
 test("7b. a clean editor takes an outside change without stealing focus", async () => {
