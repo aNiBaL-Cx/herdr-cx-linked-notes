@@ -105,7 +105,7 @@ Top to bottom, in a mod pane opened with `pane.split`:
 
 ## Done when
 
-- `node --import ./tests/register.mjs --test tests/*.test.mjs` passes, and `herdr-app check mods/cx-linked-notes` passes.
+- `node --import ./tests/register.mjs --test tests/*.test.mjs` and `sh tests/install.test.sh` pass, and `herdr-app check mods/cx-linked-notes` passes.
 - In a space named `ABC-123`, with `projects/ABC-123/ABC-123-index.md` in the notes folder, `cmd-shift-o` opens a pane titled "Linked Notes" showing that note formatted, without its frontmatter.
 - Every `.md` in `ABC-123/` and its subfolders appears as a chip, except under `.obsidian`, `.trash` or `.git`. So does `ABC-123 kickoff.md` elsewhere in the notes folder. `ABC-1234 other.md` does not.
 - Clicking a chip shows that note.

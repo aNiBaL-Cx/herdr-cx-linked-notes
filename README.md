@@ -28,6 +28,10 @@ A [Herdr](https://herdr.dev) desktop mod that shows the Markdown notes linked to
 
 ## Installation
 
+From a clone, run `./install.sh`. It runs `herdr-app check` on the mod, links `mods/cx-linked-notes/` into `~/.config/herdr-app/mods/` (`$HERDR_APP_HOME/mods/` if set), and prints the key binding to merge. It refuses to replace a folder or link it didn't make. Rerun it after moving the repository. It has no copy mode; gallery installs copy the folder themselves.
+
+To install by hand:
+
 1. Copy `mods/cx-linked-notes/` into `~/.config/herdr-app/mods/`.
 2. Merge the binding in `keys.json` into `~/.config/herdr-app/keys.json`. It binds `cmd-shift-o`; change the key if you use it for something else.
 3. In a space, press `cmd-shift-o`.
@@ -157,9 +161,10 @@ Names match exactly, so `ABC-12` never shows `ABC-123` notes. `<name>-index.md` 
 
 ## Uninstall
 
-1. Delete `~/.config/herdr-app/mods/cx-linked-notes` (or the symlink to it).
+1. Run `./install.sh --uninstall`. It removes the link only if it points to this repository. A copied folder is yours to delete.
 2. Remove the `cmd-shift-o` binding for `cx-linked-notes` from `~/.config/herdr-app/keys.json`, and any layout block that uses the mod.
-3. Optional: delete `~/.config/herdr-app/data/cx-linked-notes/`. It holds the per-project settings and unsaved drafts. Your notes are never touched.
+3. Optional: with Herdr closed, delete the `cx-linked-notes.settings.v1:<repository folder>` keys from `~/.config/herdr-app/shared.json`. They hold the per-project settings.
+4. Optional: delete `~/.config/herdr-app/data/cx-linked-notes/`. It holds unsaved drafts, legacy settings and migration markers. Your notes are never touched.
 
 ## Troubleshooting
 
@@ -175,6 +180,7 @@ Names match exactly, so `ABC-12` never shows `ABC-123` notes. `<name>-index.md` 
 ```sh
 npm test                # regression tests, no dependencies (Node 22 or later)
 npm run typecheck       # type-checks the mod against Herdr's declarations
+sh tests/install.test.sh   # install.sh cases with a fake herdr-app (also: SH=dash dash tests/install.test.sh)
 herdr-app check mods/cx-linked-notes   # load the mod once in Herdr
 ```
 
@@ -182,7 +188,7 @@ The search tests run the real search script on temporary folders. The panel test
 
 `npm run typecheck` runs `scripts/typecheck.sh`. It copies `herdr.d.ts` and `gpui-kit.d.ts` from `$HERDR_APP_HOME` (default `~/.config/herdr-app`) into `mods/cx-linked-notes/`, where git ignores them, then runs `tsc` with `--strict false`. It needs Node, network access for `npx` to fetch TypeScript 5, and an installed Herdr that provides the two files. Some reported errors are known: Herdr's typings declare `theme()` as `Record<string, string>` but color setters want `` `#${string}` ``, and `settings().font_family` is `unknown`.
 
-CI (`.github/workflows/test.yml`) runs `npm test` on Node 22 and 24. It does not type-check, because the `.d.ts` files are not in the repository.
+CI (`.github/workflows/test.yml`) runs `npm test` on Node 22 and 24. It also runs `tests/install.test.sh` under `sh` and `dash`. It does not type-check, because the `.d.ts` files are not in the repository.
 
 ## Author
 
