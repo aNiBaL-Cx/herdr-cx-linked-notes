@@ -63,7 +63,7 @@ export const FIELDS = [
 ];
 
 // The old project of a space folder: the repo above /.worktrees/, else the folder itself. It still keys
-// the nearest-notes/ load key and the legacy localStorage settings (`settings:<project>`).
+// the legacy localStorage settings (`settings:<project>`).
 export const project = (folder) => (folder.includes("/.worktrees/") ? folder.slice(0, folder.indexOf("/.worktrees/")) : folder);
 
 // The project a local folder belongs to: its git repository's common dir (minus /.git unless bare), so
@@ -87,6 +87,10 @@ const stored = (id) => /** @type {any} */ (shared(settingsKey(id)));
 const parse = (raw) => { try { const v = JSON.parse(raw); return v && typeof v === "object" ? v : null; } catch { return null; } };
 // ponytail: compares by JSON text; values saved by this panel always list their keys in the same order.
 const same = (a, b) => JSON.stringify(a) === JSON.stringify(b);
+
+// Where the nearest notes/ is looked up from, for the load key: a folder inside <repo>/.worktrees/<name>
+// counts as that worktree (not the repo: a worktree may hold its own notes/), anything else as itself.
+export const tree = (folder) => folder.match(/^.*?\/\.worktrees\/[^/]+/)?.[0] ?? folder;
 
 // The active space on this machine and its folder (empty: home).
 function here() {
@@ -157,7 +161,7 @@ export function subject(last = new Map(), memo = new Map(), ids = new Map()) {
     if (!found.length) return null;
     hint = `Showing notes for ${found.join(" or ")}: the terminal's folder has no task name.`;
   }
-  return { names: found, folder, space, project: proj, vault, hint, key: JSON.stringify([vault, vault ? "" : project(folder), found]) };
+  return { names: found, folder, space, project: proj, vault, hint, key: JSON.stringify([vault, vault ? "" : tree(folder), found]) };
 }
 
 // A path find printed: inside the vault, a .md, no empty, dot or skipped segment.
