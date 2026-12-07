@@ -9,7 +9,7 @@ import assert from "node:assert/strict";
 import { mkdtempSync, mkdirSync, writeFileSync, readFileSync, symlinkSync, realpathSync, chmodSync, existsSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, dirname } from "node:path";
-import { H } from "herdr";
+import { H, reset } from "herdr";
 import { UI } from "gpui-kit";
 import { editors, TextView } from "gpui-base";
 import LinkedNotes, { findNotes, match, subject, frontmatter } from "../mods/cx-linked-notes/main.js";
@@ -19,8 +19,8 @@ const DEFAULTS = { exec: H.exec, read: H.read, write: H.write };
 afterEach(() => { const errors = cx.errors.splice(0); assert.deepEqual(errors.map(String), []); });
 
 beforeEach(() => {
-  Object.assign(H, DEFAULTS, { spaces: [], panes: [], runs: [], props: {}, home: tmpdir(), watches: [] });
-  localStorage.clear();
+  reset();
+  Object.assign(H, DEFAULTS, { home: tmpdir() });
   UI.clicks.clear(); UI.labels.clear();
   editors.length = 0;
 });
@@ -567,4 +567,54 @@ test("flags: creating and editing are off unless allowed, and the form turns the
   await click(view, "tn-create");
   await until(() => view.doc?.editor, "created note opens in the editor");
   assert.equal(readFileSync(join(root, "ABC-2.md"), "utf8"), "# ABC-2\n");
+});
+
+test("a stale load that finishes after a space switch is dropped", async () => {
+  H.props = { vault: ticketVault() };
+  const calls = [];
+  H.exec = (...a) => { const d = deferred(); calls.push({ a, d }); return d.promise; };
+  H.spaces = [space("ABC-1")];
+  const view = new LinkedNotes();
+  view.init({}, cx);
+  await settle();
+  H.spaces = [space("DEF-2")]; render(view); await settle();
+  assert.equal(calls.length, 2);
+  calls[1].d.resolve(await DEFAULTS.exec(...calls[1].a));
+  await until(() => view.doc, "DEF-2 shown");
+  calls[0].d.resolve(await DEFAULTS.exec(...calls[0].a));
+  await settle();
+  assert.ok(view.doc.path.endsWith("DEF-2-index.md"), "the late ABC-1 result changed nothing");
+  assert.equal(view.files.length, 1);
+});
+
+test("settings: Cancel releases the form inputs and drops the changes", async () => {
+  H.props = { vault: makeVault({}) }; H.spaces = [space("ABC-7")];
+  const view = await mount();
+  await click(view, "tn-settings-open");
+  const inputs = Object.values(view.form.inputs);
+  inputs[0].set_value("/elsewhere");
+  await click(view, "tn-settings-cancel");
+  assert.equal(view.form, null);
+  assert.ok(inputs.every((i) => i.released), "inputs released");
+  assert.equal(localStorage.getItem("settings:/work/ABC-7"), null);
+});
+
+test("herdr-app check: mounting starts no exec, file read, watch or rename", async () => {
+  H.checking = true;
+  H.props = { vault: ticketVault() };
+  H.spaces = [space("ABC-1")];
+  H.panes = [{ pane: "p1", mod: "cx-linked-notes", name: "" }];
+  const calls = [];
+  H.exec = async (...a) => { calls.push(["exec", a]); return DEFAULTS.exec(...a); };
+  H.read = async (...a) => { calls.push(["read", a]); return DEFAULTS.read(...a); };
+  H.write = async (...a) => { calls.push(["write", a]); return DEFAULTS.write(...a); };
+  const view = new LinkedNotes();
+  view.init({}, cx);
+  render(view);
+  H.spaces = [space("DEF-2")]; // render schedules a deferred load on a space switch
+  render(view);
+  await settle();
+  assert.deepEqual(calls, []);
+  assert.equal(H.watches.length, 0);
+  assert.deepEqual(H.runs, []);
 });

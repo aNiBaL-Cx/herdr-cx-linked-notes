@@ -1,6 +1,6 @@
 import { View, div, svg } from "gpui-kit";
 import { v_flex, h_flex, TextView, Editor, EditorState, InputState, Input } from "gpui-base";
-import { spaces, panes, run, exec, readTextFile, writeTextFile, watchFolder, theme, settings, props, home } from "herdr";
+import { spaces, panes, run, exec, readTextFile, writeTextFile, watchFolder, theme, settings, props, home, checking } from "herdr";
 
 // CX Linked Notes: the Markdown notes linked to the active space by name, from a notes folder: every .md
 // under a folder named after it, plus notes named after it anywhere else in the folder. Viewed as
@@ -169,6 +169,7 @@ export default class LinkedNotes extends View {
   }
 
   async load(cx) {
+    if (checking()) return; // `herdr-app check` runs init and render for real: start nothing (exec, reads, watches, renames)
     const gen = ++this.gen, t = subject();
     this.leave();
     this.files = []; this.warning = null; this.offer = null;

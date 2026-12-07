@@ -35,7 +35,12 @@ export const inputs = [];
 export const InputState = {
   new(opts = {}) {
     let text = opts.value ?? "", released = false;
-    const i = { opts, value: () => text, set_value: (v) => { text = v; }, on: () => true, focus: () => { i.focused = true; }, release: () => { released = true; return true; }, get released() { return released; } };
+    const handlers = {};
+    const i = { opts, handlers, focused: false, value: () => text, set_value: (v) => { text = v; },
+      on: (ev, fn) => { handlers[ev] = fn; return true; },
+      focus: () => { i.focused = true; handlers.focus?.({}, { notify() {} }); },
+      blur: () => { i.focused = false; handlers.blur?.({}, { notify() {} }); },
+      release: () => { released = true; return true; }, get released() { return released; } };
     inputs.push(i);
     return i;
   },
