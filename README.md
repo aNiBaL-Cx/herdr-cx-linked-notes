@@ -25,6 +25,10 @@ A [Herdr](https://herdr.dev) desktop mod that shows the Markdown notes linked to
 
 ## Installation
 
+From a clone, run `./install.sh`. It runs `herdr-app check` on the mod, links `mods/cx-linked-notes/` into `~/.config/herdr-app/mods/` (`$HERDR_APP_HOME/mods/` if set), and prints the key binding to merge. It refuses to replace a folder or link it didn't make. Rerun it after moving the repository. It has no copy mode; gallery installs copy the folder themselves.
+
+To install by hand:
+
 1. Copy `mods/cx-linked-notes/` into `~/.config/herdr-app/mods/`.
 2. Merge the binding in `keys.json` into `~/.config/herdr-app/keys.json`. It binds `cmd-shift-o`; change the key if you use it for something else.
 3. In a space, press `cmd-shift-o`.
@@ -137,6 +141,10 @@ Names match exactly, so `ABC-12` never shows `ABC-123` notes. `<name>-index.md` 
 - Drafts are stored in Herdr's storage for this mod (`~/.config/herdr-app/data/`), separately for each `props` value. A pane opened with another `vault` setting doesn't see them.
 - After a crash or a forced quit, an edit made since the last save or draft can be lost.
 - The pane follows the active space. Herdr gives a mod no way to know which space owns its pane.
+
+## Uninstall
+
+Run `./install.sh --uninstall`. It removes the link only if it points to this repository. Remove the `cmd-shift-o` binding from `~/.config/herdr-app/keys.json` yourself. A copied folder is yours to delete.
 
 ## Development
 
