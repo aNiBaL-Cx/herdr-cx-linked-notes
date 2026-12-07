@@ -203,8 +203,8 @@ test("6. typing during a save stays unsaved and is saved before navigation", asy
   assert.equal(readFileSync(file, "utf8"), "v1");
   assert.equal(label(view, "tn-save"), "Save •");
   await click(view, "tn-file-1");
-  assert.equal(readFileSync(file, "utf8"), "v2");
   await until(() => view.doc.path.endsWith("ABC-1-plan.md"), "plan shown");
+  assert.equal(readFileSync(file, "utf8"), "v2", "saved before navigation");
 });
 
 test("7. a watcher reload cannot replace an edit typed while it read the file", async () => {
