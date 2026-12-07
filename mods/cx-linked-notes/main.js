@@ -233,7 +233,7 @@ export default class LinkedNotes extends View {
     if (checking()) return; // `herdr-app check` runs init and render for real: start nothing (exec, reads, watches, renames)
     const gen = ++this.gen;
     this.leave();
-    this.files = []; this.warning = null; this.offer = null;
+    this.files = []; this.warning = null; this.offer = null; this.failed = false;
     this.message = t?.remote ? `Notes for remote spaces are not supported (this space is on ${t.remote}).`
       : t ? "Looking for notes…" : "No task, ticket or branch name in this space.";
     cx.notify();
@@ -242,6 +242,7 @@ export default class LinkedNotes extends View {
     try { found = await findNotes(t); } catch (e) { found = { error: `Search failed: ${errorText(e)}` }; }
     if (gen !== this.gen) return;
     this.title(); // after an await: the pane isn't listed yet while init runs
+    this.failed = Boolean(found.error);
     this.message = found.error ?? (found.files.length ? null : `No notes for ${t.names.join(" or ")} in ${tilde(found.root)}`);
     this.files = found.files ?? [];
     this.offer = found.error || this.files.length ? null : { root: found.root, name: t.names[0], project: t.project };
@@ -255,7 +256,7 @@ export default class LinkedNotes extends View {
     const offer = this.offer, gen = this.gen, p = config(offer?.project);
     if (!offer || p.allow_create !== true) return;
     const at = newNote(offer.root, offer.name, p);
-    if (!at) { this.message = `Can't create a note there: new_in must be a folder inside ${tilde(offer.root)}.`; return; }
+    if (!at) { this.failed = true; this.message = `Can't create a note there: new_in must be a folder inside ${tilde(offer.root)}.`; return; }
     try {
       let text = `# ${offer.name}\n`;
       if (p.template) {
@@ -268,7 +269,7 @@ export default class LinkedNotes extends View {
       if (r.code) throw new Error(r.stderr.trim() || `mkdir exit ${r.code}`);
       await writeTextFile(at.path, text, null);
     } catch (e) {
-      if (gen === this.gen) this.message = `Could not create the note: ${errorText(e)}`;
+      if (gen === this.gen) { this.failed = true; this.message = `Could not create the note: ${errorText(e)}`; }
       return;
     }
     if (gen !== this.gen) return;
@@ -312,11 +313,12 @@ export default class LinkedNotes extends View {
     try { text = await readTextFile(path); } catch (e) { text = e; }
     if (op !== this.op) return;
     if (typeof text !== "string") {
+      this.failed = true;
       this.message = `Could not read ${path.split("/").pop()}: ${text === null ? "the file is gone" : errorText(text)}`;
       return cx.notify();
     }
     const doc = this.doc = { path, base: text, editor: null, saving: null, conflict: null, changed: false, recovered: false };
-    this.message = null;
+    this.message = null; this.failed = false;
     const draft = drafts.get(path);
     if (draft?.value === text) drafts.drop(path);
     else if (draft) { doc.base = draft.base; doc.recovered = true; this.edit(doc, draft.value, false); }
@@ -418,13 +420,14 @@ export default class LinkedNotes extends View {
     const url = `obsidian://open?path=${encodeURIComponent(this.doc.path)}`;
     try {
       const r = await exec("sh", ["-c", 'if command -v open >/dev/null 2>&1; then exec open "$1"; else exec xdg-open "$1"; fi', "sh", url]);
+      this.failed = Boolean(r.code);
       this.message = r.code ? `Could not open Obsidian: ${r.stderr.trim() || `exit ${r.code}`}` : null;
-    } catch (e) { this.message = `Could not open Obsidian: ${errorText(e)}`; }
+    } catch (e) { this.failed = true; this.message = `Could not open Obsidian: ${errorText(e)}`; }
   }
 
   openSettings() {
     const proj = here()?.project;
-    if (!proj) { this.message = "Settings need a space on this computer."; return; }
+    if (!proj) { this.failed = false; this.message = "Settings need a space on this computer."; return; }
     const c = config(proj);
     this.form = { project: proj, as: c.new_as in SHAPES ? c.new_as : "note",
       allow: { allow_create: c.allow_create === true, allow_edit: c.allow_edit === true },
@@ -458,7 +461,7 @@ export default class LinkedNotes extends View {
         .child(h_flex().gap(6).items_center().text_size(13).font_semibold().text_color(t.foreground)
           .child(icon("git-branch", 14)).child(`Project: ${tilde(f.project)}`))
         .child(div().text_size(12).text_color(t.dim).child("These settings apply to this folder and its worktrees."))
-        .when(f.project !== here()?.project, (el) => el.child(div().id("tn-settings-elsewhere").text_size(12).text_color(t.ansi3)
+        .when(f.project !== here()?.project, (el) => el.child(div().id("tn-settings-elsewhere").text_size(12).text_color(t.blocked)
           .child("The shown space is in another project: saving still changes the project above."))))
       .child(v_flex().gap(4).child(heading("circle-check", "Allow"))
         .child(div().text_size(12).text_color(t.dim).child("Off by default: Obsidian may write the same note at the same time."))
@@ -478,10 +481,22 @@ export default class LinkedNotes extends View {
         .child(action("tn-settings-save", "Save", true, () => this.closeSettings(true))));
   }
 
-  button(id, label, t, onClick, glyph) {
-    return h_flex().id(id).gap(4).items_center().px(8).py(2).rounded(6).cursor_pointer().text_size(12).text_color(t.muted).hover((s) => s.bg(t.border))
+  // label null: icon only (a narrow header); `tip` is then the only text, so header actions always pass one.
+  button(id, label, t, onClick, glyph, tip) {
+    return h_flex().id(id).gap(4).items_center().px(8).py(2).rounded(6).cursor_pointer().text_size(12).text_color(t.muted).hover((s) => s.bg(t.hover))
       .on_click((_e, cx) => { cx.spawn(async (cx) => { await onClick(cx); cx.notify(); }); })
-      .when(Boolean(glyph), (el) => el.child(icon(glyph))).child(label);
+      .when(Boolean(tip), (el) => el.tooltip(tip))
+      .when(Boolean(glyph), (el) => el.child(icon(glyph))).when(label !== null, (el) => el.child(label));
+  }
+
+  // One state line: icon, then the message; errors and warnings put the part after the first ": " on a dim line below.
+  state(i, text, tone, t) {
+    const [head, ...rest] = tone === "info" ? [text] : text.split(": "), detail = rest.join(": ");
+    const color = { error: t.ansi1, warning: t.blocked, info: t.dim }[tone];
+    return h_flex().id(`tn-note-${i}`).px(14).py(8).gap(6).items_start().text_size(12)
+      .child(div().pt(2).text_color(color).child(icon(tone === "info" ? (text.endsWith("…") ? "search" : "files") : "x")))
+      .child(v_flex().flex_1().min_w(0).gap(2).child(div().id(`tn-note-${i}-text`).text_color(color).child(head))
+        .when(Boolean(detail), (el) => el.child(div().id(`tn-note-${i}-detail`).text_color(t.dim).child(detail))));
   }
 
   // [text, offers Discard (and Overwrite on a conflict)] for the shown document, or null.
@@ -500,18 +515,27 @@ export default class LinkedNotes extends View {
     // While busy the context waits: the notice below offers Switch, and closing the editor or form switches.
     if (key !== this.key && !this.busy()) { this.key = key; cx.timer.after(0, (cx) => { cx.spawn((cx) => this.load(cx, next)); }); }
     const t = theme(), doc = this.doc, editing = Boolean(doc?.editor), status = this.status(doc), p = config(here()?.project);
-    const notes = [this.message, this.warning, key === this.key && next?.hint].filter(Boolean);
+    const notes = [[this.message, this.failed ? "error" : "info"], [this.warning, "warning"], [key === this.key && next?.hint, "info"]].filter(([m]) => m);
+    // Header actions go icon-only below 360 px (on_size_change reports window px: divide by zoom).
+    const narrow = this.width > 0 && this.width < 360;
+    const head = (id, label, onClick, glyph, tip) => this.button(id, narrow ? null : label, t, onClick, glyph, tip);
     const waiting = key !== this.key && `New context: ${next?.names?.join(" or ") ?? (next?.remote ? `a space on ${next.remote}` : "no task name")}` +
       (doc?.conflict ? ". Overwrite or discard your edit to switch." : "");
+    const at = this.offer && newNote(this.offer.root, this.offer.name, p);
+    const save = doc?.saving ? "Saving…" : this.dirty(doc) ? "Save •" : "Save";
     return v_flex().id(MOD).size_full().min_h(0).overflow_hidden().text_color(t.foreground).text_size(13)
+      .on_size_change((size, cx) => { this.width = size.width / (Number(settings().zoom) || 1); cx.notify(); })
       .child(h_flex().h(36).flex_none().px(10).gap(4).items_center().border_b(1).border_color(t.border)
         .child(icon("file-text", 14))
-        .child(div().flex_1().min_w(0).truncate().font_semibold().child(doc?.path.split("/").pop() ?? TITLE))
+        .child(div().id("tn-title").flex_1().min_w(0).truncate().font_semibold().when(Boolean(doc), (el) => el.tooltip(tilde(doc.path)))
+          .child(doc?.path.split("/").pop() ?? TITLE))
         .when(Boolean(doc), (el) => el
-          .when(editing || p.allow_edit === true, (el) => el.child(this.button("tn-mode", editing ? "View" : "Edit", t, async (cx) => { if (editing) await this.view(cx); else this.edit(doc); }, editing ? "file-text" : "square-pen")))
-          .when(editing, (el) => el.child(this.button("tn-save", doc.saving ? "Saving…" : this.dirty(doc) ? "Save •" : "Save", t, (cx) => this.save(doc, cx), "check")))
-          .child(this.button("tn-obsidian", "Obsidian ↗", t, () => this.obsidian())))
-        .child(this.button("tn-settings-open", this.form ? "Close settings" : "Settings", t, () => (this.form ? this.closeSettings(false) : this.openSettings()), this.form ? "x" : "settings")))
+          .when(editing || p.allow_edit === true, (el) => el.child(head("tn-mode", editing ? "View" : "Edit", async (cx) => { if (editing) await this.view(cx); else this.edit(doc); },
+            editing ? "file-text" : "square-pen", editing ? "Save and show the note as Markdown" : "Edit this note here")))
+          .when(editing, (el) => el.child(head("tn-save", save, (cx) => this.save(doc, cx), "check", save === "Save •" ? "Save: unsaved changes" : save)))
+          .child(head("tn-obsidian", "Obsidian ↗", () => this.obsidian(), "monitor", "Open this note in Obsidian")))
+        .child(head("tn-settings-open", this.form ? "Close settings" : "Settings", () => (this.form ? this.closeSettings(false) : this.openSettings()),
+          this.form ? "x" : "settings", this.form ? "Close settings without saving" : "Notes folder, new notes and permissions for this project")))
       .when(Boolean(waiting), (el) => el.child(h_flex().px(14).py(8).gap(4).items_center().border_b(1).border_color(t.border)
         .child(div().id("tn-next").flex_1().min_w(0).text_size(12).text_color(t.ansi3).child(waiting))
         .when(!doc?.conflict, (el) => el.child(this.button("tn-switch", "Switch", t, (cx) => this.switch(cx), "chevron-right")))))
@@ -521,10 +545,11 @@ export default class LinkedNotes extends View {
           .text_color(f.path === doc?.path ? t.foreground : t.dim).when(f.path === doc?.path, (s) => s.bg(t.border))
           .on_click((_e, cx) => { cx.spawn((cx) => this.navigate(f.path, cx)); })
           .child(f.label)))))
-      .children((this.form ? [] : notes).map((m, i) => div().id(`tn-note-${i}`).px(14).py(8).text_size(12).text_color(t.dim).child(m)))
+      .children((this.form ? [] : notes).map(([m, tone], i) => this.state(i, m, tone, t)))
       .when(Boolean(this.offer) && p.allow_create === true && !this.form, (el) => el.child(h_flex().px(10).child(this.button("tn-create",
-        `Create ${shape(p, this.offer.name)}`, t, (cx) => this.create(cx), p.new_as in { folder: 1, index: 1 } ? "folder-plus" : "plus"))))
-      .when(Boolean(status) && !this.form, (el) => el.child(h_flex().id("tn-status").px(14).py(8).gap(4).items_center().text_size(12).text_color(t.foreground)
+        `Create ${shape(p, this.offer.name)}`, t, (cx) => this.create(cx), p.new_as in { folder: 1, index: 1 } ? "folder-plus" : "plus",
+        at ? `Write ${tilde(at.path)}, then open it` : `New notes in must be a folder inside ${tilde(this.offer.root)}`))))
+      .when(Boolean(status) && !this.form, (el) => el.child(h_flex().id("tn-status").px(14).py(8).gap(4).items_center().text_size(12).text_color(doc?.conflict ? t.ansi1 : t.blocked)
         .child(div().flex_1().min_w(0).child(status[0]))
         .when(doc?.conflict === "changed", (el) => el.child(this.button("tn-overwrite", "Overwrite", t, (cx) => this.overwrite(cx))))
         .when(Boolean(status?.[1]), (el) => el.child(this.button("tn-discard", "Discard edit", t, (cx) => this.discard(cx), "x")))))

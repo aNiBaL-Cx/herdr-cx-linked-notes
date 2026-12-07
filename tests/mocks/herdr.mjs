@@ -23,7 +23,7 @@ export const H = {
 };
 // Back to a clean slate; each test's beforeEach calls this.
 export function reset() {
-  Object.assign(H, { spaces: [], panes: [], runs: [], props: {}, watches: [], checking: false, focused: null, window: null });
+  Object.assign(H, { spaces: [], panes: [], runs: [], props: {}, watches: [], checking: false, focused: null, window: null, zoom: 1 });
   localStorage.clear();
 }
 
@@ -59,7 +59,7 @@ export const theme = () => new Proxy({}, { get: (_t, k) => {
   if (typeof k === "string" && !TOKENS.has(k)) throw new Error(`theme(): unknown token ${k}`);
   return "#888888";
 } });
-export const settings = () => ({ font_family: "Mono" });
+export const settings = () => ({ font_family: "Mono", zoom: H.zoom });
 
 const store = new Map();
 globalThis.localStorage = {
