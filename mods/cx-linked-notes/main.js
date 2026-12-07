@@ -1,6 +1,6 @@
 import { View, div, svg } from "gpui-kit";
 import { v_flex, h_flex, TextView, Editor, EditorState, InputState, Input } from "gpui-base";
-import { spaces, panes, run, exec, readTextFile, writeTextFile, watchFolder, theme, settings, props, home, checking, focused } from "herdr";
+import { spaces, panes, run, exec, readTextFile, writeTextFile, watchFolder, theme, settings, props, home, checking, focused, shared, setShared } from "herdr";
 
 // CX Linked Notes: the Markdown notes linked to the active space by name, from a notes folder: every .md
 // under a folder named after it, plus notes named after it anywhere else in the folder. Viewed as
@@ -19,7 +19,9 @@ import { spaces, panes, run, exec, readTextFile, writeTextFile, watchFolder, the
 // ("index") in props.new_in
 // (a folder inside the notes folder), from props.template ({{title}}, {{date}}) or a plain heading.
 //
-// Settings (the panel's Settings button) are saved per project in localStorage and override the same props.
+// Settings (the panel's Settings button) are saved per project (its git repository, else the space
+// folder) in Herdr's shared state, so every Notes panel of the project sees them whatever its props,
+// and override the same props. Settings saved in localStorage by older versions are imported once.
 // Creating and editing notes are off unless allow_create / allow_edit is true: Obsidian may write the
 // same file at the same time.
 //
@@ -60,28 +62,65 @@ export const FIELDS = [
   ["template", "Template", "none: the note starts with # <name>", "file-text"],
 ];
 
-// The project a space folder belongs to: the repo above /.worktrees/, else the folder itself.
-// ponytail: worktrees outside <repo>/.worktrees/ count as their own project; ask git if that matters.
+// The old project of a space folder: the repo above /.worktrees/, else the folder itself. It still keys
+// the legacy localStorage settings (`settings:<project>`).
 export const project = (folder) => (folder.includes("/.worktrees/") ? folder.slice(0, folder.indexOf("/.worktrees/")) : folder);
+
+// The project a local folder belongs to, {id} or {error}: its git repository's common dir (minus /.git
+// unless bare), so every worktree of a repo shares it wherever it lives; a folder git confirms is in no
+// repository ("not a git repository") is its own project. Accepted only on exit 0 with one absolute path:
+// git < 2.31 echoes the unknown --path-format flag. Any other failure is {error}: not cached, no migration.
+// LC_ALL=C keeps git's message in English. Git prints physical paths. About 10 ms: resolve it in load and
+// cache it, never in render.
+export async function identity(folder) {
+  let r;
+  try { r = await exec("env", ["LC_ALL=C", "git", "-C", folder, "rev-parse", "--path-format=absolute", "--git-common-dir"], { cwd: home() }); }
+  catch (e) { return { error: errorText(e) }; }
+  const out = r.stdout.trim();
+  if (r.code === 0 && out.startsWith("/") && !out.includes("\n")) return { id: out.endsWith("/.git") ? out.slice(0, -5) : out };
+  if (r.code !== 0 && r.stderr.includes("not a git repository")) return { id: folder };
+  return { error: r.stderr.trim().split("\n")[0] || (r.code ? `git exit ${r.code}` : `unexpected git output: ${out.split("\n")[0]}`) };
+}
+
+// The shared-state key of a project's settings, {settings, legacy}: `legacy` is the raw localStorage
+// string first imported, so a store holding that same old value doesn't report a conflict after an edit.
+export const settingsKey = (id) => `${MOD}.settings.v1:${id}`;
+/** @returns {{ settings?: Record<string, any>, legacy?: string | null } | null} */
+const stored = (id) => /** @type {any} */ (shared(settingsKey(id)));
+
+const parse = (raw) => { try { const v = JSON.parse(raw); return v && typeof v === "object" ? v : null; } catch { return null; } };
+// ponytail: compares by JSON text; values saved by this panel always list their keys in the same order.
+const same = (a, b) => JSON.stringify(a) === JSON.stringify(b);
 
 // Where the nearest notes/ is looked up from, for the load key: a folder inside <repo>/.worktrees/<name>
 // counts as that worktree (not the repo: a worktree may hold its own notes/), anything else as itself.
 export const tree = (folder) => folder.match(/^.*?\/\.worktrees\/[^/]+/)?.[0] ?? folder;
 
-// The active space on this machine, its folder (empty: home) and its project.
+// The active space on this machine and its folder (empty: home).
 function here() {
   const s = spaces().find((s) => s.active);
   if (!s || s.machine) return null;
-  const folder = s.folder || home();
-  return { s, folder, project: project(folder) };
+  return { s, folder: s.folder || home() };
 }
 
-// props, overridden by the settings saved from the panel for this project.
-export function config(proj) {
-  let saved = null;
-  try { saved = JSON.parse(localStorage.getItem(`settings:${proj}`)); } catch {}
-  return { ...props(), ...saved };
+// props, overridden by the settings saved from the panel for project `id` (null: not resolved yet).
+// Read on every render, never cached on the copy: Herdr renders a copy again when focus, spaces or panes
+// change, so a panel picks up another panel's save when it regains focus or its project changes (the
+// load key holds the vault, so a changed vault reloads). A live probe showed setShared does not visibly
+// re-render other copies; the 1 s context check (init) catches a changed vault, and other fields show at
+// the next render. The form re-reads on open and save.
+export function config(id) {
+  return { ...strings(props()), ...strings(id ? stored(id)?.settings : null) };
 }
+
+// Drops a text field (vault, new_in, template) whose value is not a string, so a hand-edited shared.json or
+// props value can't break render; the props value, if any, then applies.
+const strings = (o) => Object.fromEntries(Object.entries(o && typeof o === "object" ? o : {})
+  .filter(([k, v]) => typeof v === "string" || !FIELDS.some(([f]) => f === k)));
+
+// A settings value for people to read, for the stale-form notice.
+const describe = (raw) => ((s) => [...FIELDS.map(([k, label]) => `${label} ${s[k] ? tilde(s[k]) : "(default)"}`),
+  `create as ${s.new_as ?? "note"}`, `create ${s.allow_create === true ? "on" : "off"}`, `edit ${s.allow_edit === true ? "on" : "off"}`].join(", "))(strings(raw));
 
 // Where the active space's context comes from, from Herdr's state only (no host calls). `last` maps a
 // space id to the terminal last focused there, {pane} or a layout block's {cwd, machine}; this updates it.
@@ -114,15 +153,16 @@ export function names(folder, branch, spaceName) {
   return id ? [id] : [...new Set([worktree, branch && !MAIN.has(branch) ? branch.split("/").pop() : null].filter(Boolean))];
 }
 
-// What the panel shows for the active space. `last` and `memo` (space id -> last {names, folder})
-// belong to one panel. The key leaves the folder out unless the notes/ folder depends on it, so a
-// cd that keeps the names, or focus moving to this pane, never reloads.
-export function subject(last = new Map(), memo = new Map()) {
+// What the panel shows for the active space. `last`, `memo` (space id -> last {names, folder}) and `ids`
+// (space folder -> project identity) belong to one panel; `project` is null until load resolves it.
+// The key leaves the folder out unless the notes/ folder depends on it, so a cd that keeps the names,
+// or focus moving to this pane, never reloads.
+export function subject(last = new Map(), memo = new Map(), ids = new Map()) {
   const s = spaces().find((s) => s.active);
   if (!s) return null;
   const c = resolve({ space: s, panes: panes(), focused: focused() }, last), machine = c.machine || s.machine;
   if (machine) return { remote: machine, key: JSON.stringify(["remote", machine]) };
-  const proj = project(s.folder || home()), vault = (config(proj).vault ?? "").replace(/^~(?=\/|$)/, home());
+  const space = s.folder || home(), proj = ids.get(space) ?? null, vault = (config(proj).vault ?? "").replace(/^~(?=\/|$)/, home());
   let folder = c.cwd || home(), found = names(folder, c.branch, s.name), hint = null;
   if (found.length) memo.set(s.id, { names: found, folder });
   else {
@@ -130,7 +170,7 @@ export function subject(last = new Map(), memo = new Map()) {
     if (!found.length) return null;
     hint = `Showing notes for ${found.join(" or ")}: the terminal's folder has no task name.`;
   }
-  return { names: found, folder, project: proj, vault, hint, key: JSON.stringify([vault, vault ? "" : tree(folder), found]) };
+  return { names: found, folder, space, project: proj, vault, hint, key: JSON.stringify([vault, vault ? "" : tree(folder), found]) };
 }
 
 // A path find printed: inside the vault, a .md, no empty, dot or skipped segment.
@@ -205,7 +245,7 @@ export default class LinkedNotes extends View {
   // Never use an event cx after an await: async work runs in cx.spawn, whose cx may cross awaits.
   // `gen` counts space loads and `op` counts shown documents; a result applies only if its count is current.
   init(_props, cx) {
-    this.gen = 0; this.op = 0; this.files = []; this.doc = null; this.last = new Map(); this.memo = new Map();
+    this.gen = 0; this.op = 0; this.files = []; this.doc = null; this.last = new Map(); this.memo = new Map(); this.ids = new Map();
     // During init the terminal this pane was split from still has focus: resolving now remembers it.
     const t = this.current();
     this.key = this.seen = t?.key ?? null;
@@ -219,7 +259,43 @@ export default class LinkedNotes extends View {
     });
   }
 
-  current() { return subject(this.last, this.memo); }
+  current() { return subject(this.last, this.memo, this.ids); }
+
+  // The active local space's project, from the cache only (render calls this).
+  projectId() { return this.ids.get(here()?.folder); }
+
+  // A space folder's project, cached per folder on this copy; the first time, this store's legacy
+  // settings for it are adopted.
+  // Null when git can't tell (this.idError says why): nothing cached, no migration, no marker; retried
+  // on the next load or settings open.
+  async identify(folder) {
+    if (!this.ids.has(folder)) {
+      const r = await identity(folder);
+      if (!r.id) { this.idError = r.error; return null; }
+      if (this.ids.has(folder)) return this.ids.get(folder);
+      this.ids.set(folder, r.id);
+      this.adopt(r.id, project(folder));
+    }
+    return this.ids.get(folder);
+  }
+
+  // Imports this localStorage store's old settings (`settings:<legacy>`) into project `id`, once per store
+  // (marker `migrated:<legacy>`), and only into an empty shared value: so an obsolete old value never comes
+  // back after the shared one changed. A different shared value wins, with one notice. Old keys are never
+  // written or removed. No await: no other copy runs between the read and the write.
+  adopt(id, legacy) {
+    const mark = `migrated:${legacy}`;
+    if (localStorage.getItem(mark) != null) return; // Herdr 0.1.20 returns undefined, not null, for a missing key
+    const raw = localStorage.getItem(`settings:${legacy}`), old = parse(raw), cur = stored(id);
+    let outcome = raw == null ? "none" : "unreadable";
+    if (old && !cur) { setShared(settingsKey(id), { settings: old, legacy: raw }); outcome = "imported"; }
+    else if (old && (raw === cur.legacy || same(old, cur.settings))) outcome = "same";
+    else if (old) {
+      outcome = "conflict";
+      this.notice = "Kept this project's shared settings: this panel had other settings before they were shared. Settings > Use this panel's old settings brings them back.";
+    }
+    localStorage.setItem(mark, JSON.stringify({ to: id, outcome }));
+  }
 
   // An open editor (even clean), a conflict or the settings form: a context change waits.
   busy() { return Boolean(this.doc?.editor || this.doc?.conflict || this.form); }
@@ -243,8 +319,16 @@ export default class LinkedNotes extends View {
   async load(cx, t = this.current()) {
     if (checking()) return; // `herdr-app check` runs init and render for real: start nothing (exec, reads, watches, renames)
     const gen = ++this.gen;
+    // The project (so the settings, so the vault) first; the key render compared changes with it.
+    let unresolved = null;
+    while (t?.project === null) {
+      const id = await this.identify(t.space);
+      if (gen !== this.gen) return;
+      if (!id) { unresolved = `Saved settings not applied: git could not tell this space's project (${this.idError}).`; break; }
+      t = this.current(); this.key = t?.key ?? null;
+    }
     this.leave();
-    this.files = []; this.warning = null; this.offer = null; this.failed = false;
+    this.files = []; this.warning = null; this.offer = null; this.failed = false; this.unresolved = unresolved;
     this.message = t?.remote ? `Notes for remote spaces are not supported (this space is on ${t.remote}).`
       : t ? "Looking for notes…" : "No task, ticket or branch name in this space.";
     cx.notify();
@@ -436,21 +520,46 @@ export default class LinkedNotes extends View {
     } catch (e) { this.failed = true; this.message = `Could not open Obsidian: ${errorText(e)}`; }
   }
 
-  openSettings() {
-    const proj = here()?.project;
-    if (!proj) { this.failed = false; this.message = "Settings need a space on this computer."; return; }
-    const c = config(proj);
-    this.form = { project: proj, as: c.new_as in SHAPES ? c.new_as : "note",
-      allow: { allow_create: c.allow_create === true, allow_edit: c.allow_edit === true },
-      inputs: Object.fromEntries(FIELDS.map(([k, , placeholder]) => [k, InputState.new({ value: c[k] ?? "", placeholder })])) };
+  // Opens the form on the shared value as it is now. `base` is that value, to detect a save from another
+  // panel meanwhile; `old` is this store's legacy settings when they differ (the recovery button).
+  async openSettings() {
+    const h = here();
+    if (!h) { this.failed = false; this.message = "Settings need a space on this computer."; return; }
+    const id = await this.identify(h.folder);
+    if (!id) { this.failed = true; this.message = `Settings need this space's project, and git could not tell it: ${this.idError}`; return; }
+    if (this.form) return;
+    const cur = stored(id), old = parse(localStorage.getItem(`settings:${project(h.folder)}`));
+    this.notice = null;
+    this.form = { project: id, base: JSON.stringify(cur ?? null), old: old && !same(old, cur?.settings) ? old : null, stale: null,
+      inputs: Object.fromEntries(FIELDS.map(([k, , placeholder]) => [k, InputState.new({ placeholder })])) };
+    this.fillForm(config(id));
     this.form.inputs.vault.focus(); // keys reach the form's Escape handler only through a focused field
   }
 
-  closeSettings(save) {
+  // Puts settings into the open form's fields, unsaved.
+  fillForm(c) {
+    const f = this.form;
+    f.as = c.new_as in SHAPES ? c.new_as : "note";
+    f.allow = { allow_create: c.allow_create === true, allow_edit: c.allow_edit === true };
+    for (const [k] of FIELDS) f.inputs[k].set_value(typeof c[k] === "string" ? c[k] : "");
+  }
+
+  // Stale form: take the other panel's settings into the form.
+  reloadSettings() {
+    const f = this.form, cur = stored(f.project);
+    f.base = JSON.stringify(cur ?? null); f.stale = null;
+    this.fillForm(config(f.project));
+  }
+
+  // Save re-reads the shared value: if another panel saved since the form opened, it keeps the form open
+  // with that value shown, until the person reloads the form or saves with `force` (Overwrite).
+  closeSettings(save, force = false) {
     if (save) {
-      const s = { new_as: this.form.as, ...this.form.allow };
-      for (const [k] of FIELDS) s[k] = this.form.inputs[k].value().trim();
-      localStorage.setItem(`settings:${this.form.project}`, JSON.stringify(s)); // a changed vault changes subject().key: render reloads
+      const f = this.form, cur = stored(f.project);
+      if (!force && JSON.stringify(cur ?? null) !== f.base) { f.stale = describe(cur?.settings); return; }
+      const s = { new_as: f.as, ...f.allow };
+      for (const [k] of FIELDS) s[k] = f.inputs[k].value().trim();
+      setShared(settingsKey(f.project), { settings: s, legacy: cur?.legacy ?? null }); // a changed vault changes subject().key: render reloads
     }
     for (const i of Object.values(this.form.inputs)) i.release();
     this.form = null;
@@ -471,8 +580,10 @@ export default class LinkedNotes extends View {
       .child(v_flex().id("tn-settings-project").gap(2)
         .child(h_flex().gap(6).items_center().text_size(13).font_semibold().text_color(t.foreground)
           .child(icon("git-branch", 14)).child(`Project: ${tilde(f.project)}`))
-        .child(div().text_size(12).text_color(t.dim).child("These settings apply to this folder and its worktrees."))
-        .when(f.project !== here()?.project, (el) => el.child(div().id("tn-settings-elsewhere").text_size(12).text_color(t.blocked)
+        .child(div().text_size(12).text_color(t.dim).child("These settings apply to every Notes panel in this repository and its worktrees (or this folder, outside git)."))
+        .when(Boolean(f.old), (el) => el.child(h_flex().child(this.button("tn-settings-old", "Use this panel's old settings", t, () => this.fillForm({ ...props(), ...f.old }),
+          "clock", "Fill the form with the settings this panel had before settings were shared; Save keeps them"))))
+        .when(Boolean(this.projectId()) && f.project !== this.projectId(), (el) => el.child(div().id("tn-settings-elsewhere").text_size(12).text_color(t.blocked)
           .child("The shown space is in another project: saving still changes the project above."))))
       .child(v_flex().gap(4).child(heading("circle-check", "Allow"))
         .child(div().text_size(12).text_color(t.dim).child("Off by default: Obsidian may write the same note at the same time."))
@@ -486,6 +597,10 @@ export default class LinkedNotes extends View {
         .child(h_flex().flex_wrap().gap(4).children(Object.keys(SHAPES).map((as) => choice(as, shape({ new_as: as }, "<name>"))))))
       .child(div().text_size(12).text_color(t.dim)
         .child("A leading ~ means your home folder. New notes in and Template are relative to the notes folder; Template may also start with ~ or /. In the template, {{title}} becomes the name and {{date}} today's date.")))
+      .when(Boolean(f.stale), (el) => el.child(h_flex().id("tn-settings-stale").flex_none().flex_wrap().px(14).py(8).gap(8).items_center().border_t(1).border_color(t.border)
+        .child(div().id("tn-settings-stale-text").flex_1().min_w(0).text_size(12).text_color(t.blocked).child(`Another panel saved these settings since you opened this form: ${f.stale}.`))
+        .child(action("tn-settings-reload", "Reload form", false, () => this.reloadSettings()))
+        .child(action("tn-settings-overwrite", "Overwrite", false, () => this.closeSettings(true, true)))))
       .child(h_flex().flex_none().px(14).py(10).gap(8).items_center().border_t(1).border_color(t.border)
         .child(div().flex_1().text_size(11).text_color(t.dim).child("Esc to cancel"))
         .child(action("tn-settings-cancel", "Cancel", false, () => this.closeSettings(false)))
@@ -525,8 +640,14 @@ export default class LinkedNotes extends View {
     // Host calls (exec, file reads) don't run inside render, and a spawned body starts there: defer the load.
     // While busy the context waits: the notice below offers Switch, and closing the editor or form switches.
     if (key !== this.key && !this.busy()) { this.key = key; cx.timer.after(0, (cx) => { cx.spawn((cx) => this.load(cx, next)); }); }
-    const t = theme(), doc = this.doc, editing = Boolean(doc?.editor), status = this.status(doc), p = config(here()?.project);
-    const notes = [[this.message, this.failed ? "error" : "info"], [this.warning, "warning"], [key === this.key && next?.hint, "info"]].filter(([m]) => m);
+    const t = theme(), doc = this.doc, editing = Boolean(doc?.editor), status = this.status(doc), p = config(this.projectId());
+    // The open form compares projects: resolve a space folder seen only while the form waited.
+    const folder = here()?.folder;
+    if (this.form && folder && !this.ids.has(folder) && this.pending !== folder) {
+      this.pending = folder;
+      cx.timer.after(0, (cx) => { cx.spawn(async (cx) => { if (await this.identify(folder)) this.pending = null; cx.notify(); }); });
+    }
+    const notes = [[this.message, this.failed ? "error" : "info"], [this.warning, "warning"], [this.unresolved, "warning"], [this.notice, "warning"], [key === this.key && next?.hint, "info"]].filter(([m]) => m);
     // Header actions go icon-only below 360 px (on_size_change reports window px: divide by zoom).
     const narrow = this.width > 0 && this.width < 360;
     const head = (id, label, onClick, glyph, tip) => this.button(id, narrow ? null : label, t, onClick, glyph, tip);

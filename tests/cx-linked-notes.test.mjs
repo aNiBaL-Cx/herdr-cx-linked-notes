@@ -6,15 +6,24 @@
 // test needs a particular order. They do not exercise Herdr's renderer; see README for manual checks.
 import { test, beforeEach, afterEach } from "node:test";
 import assert from "node:assert/strict";
+import { execFileSync } from "node:child_process";
 import { mkdtempSync, mkdirSync, writeFileSync, readFileSync, symlinkSync, realpathSync, chmodSync, existsSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, dirname } from "node:path";
 import { H, reset } from "herdr";
 import { UI } from "gpui-kit";
 import { editors, TextView } from "gpui-base";
-import LinkedNotes, { findNotes, match, subject, resolve, frontmatter } from "../mods/cx-linked-notes/main.js";
+import LinkedNotes, { findNotes, match, subject, resolve, frontmatter, identity, settingsKey } from "../mods/cx-linked-notes/main.js";
 
-const DEFAULTS = { exec: H.exec, read: H.read, write: H.write };
+// The settings saved in shared state for project `id`.
+const saved = (id) => H.shared.get(settingsKey(id))?.settings;
+
+// The fictional space folders (/work/...) don't exist: git answers for them as for a folder outside any
+// repository, so each is its own project. Real folders get the real git.
+const isGit = (a) => a[0] === "env" && a[1][1] === "git";
+const NOT_A_REPO = { code: 128, stdout: "", stderr: "fatal: not a git repository (or any of the parent directories): .git\n" };
+const realExec = H.exec;
+const DEFAULTS = { exec: (...a) => (isGit(a) && a[1][3].startsWith("/work/") ? Promise.resolve(NOT_A_REPO) : realExec(...a)), read: H.read, write: H.write };
 
 afterEach(() => { const errors = cx.errors.splice(0); assert.deepEqual(errors.map(String), []); });
 
@@ -148,7 +157,7 @@ test("1. switching spaces keeps a dirty edit open; Switch saves it, and a failed
   await click(view, "tn-switch");
   await until(() => view.doc?.path.endsWith("DEF-2-index.md"), "DEF-2 shown");
   assert.equal(readFileSync(file, "utf8"), "mine");
-  assert.equal(localStorage.getItem(`draft:${file}`), null);
+  assert.equal(localStorage.getItem(`draft:${file}`), undefined);
 });
 
 test("2. View after a save conflict keeps the edit", async () => {
@@ -213,7 +222,7 @@ test("5. Switch waits for a save in flight; the late save cannot touch the new d
   assert.equal(view.doc.base, "# DEF-2 index\n");
   assert.equal(view.doc.conflict, null);
   assert.equal(readFileSync(join(root, "Tickets/ABC-1/ABC-1-index.md"), "utf8"), "mine");
-  assert.equal(localStorage.getItem(`draft:${join(root, "Tickets/ABC-1/ABC-1-index.md")}`), null);
+  assert.equal(localStorage.getItem(`draft:${join(root, "Tickets/ABC-1/ABC-1-index.md")}`), undefined);
 });
 
 test("6. typing during a save stays unsaved and is saved before navigation", async () => {
@@ -283,7 +292,7 @@ test("8. closing the pane keeps an unsaved edit as a draft", async () => {
 test("9. A -> B -> A space switching ignores the stale loads", async () => {
   H.props = { vault: ticketVault() };
   const calls = [];
-  H.exec = (...a) => { const d = deferred(); calls.push({ a, d }); return d.promise; };
+  H.exec = (...a) => { if (isGit(a)) return DEFAULTS.exec(...a); const d = deferred(); calls.push({ a, d }); return d.promise; }; // git: the project
   const view = new LinkedNotes();
   view.init({}, cx);
   H.spaces = [space("ABC-1")]; render(view); await settle();
@@ -553,7 +562,7 @@ test("settings: saved from the panel, they override props and reload the panel",
   await click(view, "tn-settings-open");
   view.form.inputs.vault.set_value("/elsewhere");
   await click(view, "tn-settings-cancel");
-  assert.equal(JSON.parse(localStorage.getItem("settings:/work/ABC-7")).vault, second, "cancel keeps the saved settings");
+  assert.equal(saved("/work/ABC-7").vault, second, "cancel keeps the saved settings");
 
   await click(view, "tn-settings-open");
   const vault = view.form.inputs.vault;
@@ -563,33 +572,256 @@ test("settings: saved from the panel, they override props and reload the panel",
   UI.keys.get("tn-settings")({ keystroke: "escape" }, cx);
   assert.equal(view.form, null, "Escape cancels");
   assert.ok(vault.released);
-  assert.equal(JSON.parse(localStorage.getItem("settings:/work/ABC-7")).vault, second);
+  assert.equal(saved("/work/ABC-7").vault, second);
 });
 
-test("settings: kept per project, shared by the project's worktrees", async () => {
-  const mine = makeVault({}), base = makeVault({});
-  H.props = { vault: base };
-  localStorage.setItem("settings:/repo", JSON.stringify({ vault: mine }));
-  H.spaces = [space("ABC-7", { folder: "/repo/.worktrees/ABC-7" })];
-  assert.equal(subject().vault, mine, "a worktree uses its repo's settings");
-  H.spaces = [space("ABC-7", { folder: "/repo" })];
-  assert.equal(subject().vault, mine, "the repo itself too");
-  H.spaces = [space("ABC-7", { folder: "/other" })];
-  assert.equal(subject().vault, base, "another project keeps props");
+// A git repository with a commit, a worktree under <repo>/.worktrees/, one in a Herdr-style
+// .herdr/worktrees/ folder outside the repository, a subfolder and a plain folder. Physical paths.
+function gitLayout() {
+  const s = realpathSync(mkdtempSync(join(tmpdir(), "tn-git-")));
+  const git = (...a) => execFileSync("git", ["-c", "user.name=t", "-c", "user.email=t@example.com", ...a], { cwd: s, stdio: "pipe" });
+  git("init", "-q", "repo");
+  git("-C", "repo", "commit", "-q", "--allow-empty", "-m", "init");
+  git("-C", "repo", "worktree", "add", "-q", "-b", "ABC-7", ".worktrees/ABC-7");
+  git("-C", "repo", "worktree", "add", "-q", "-b", "feat-y", join(s, ".herdr/worktrees/repo/feat-y"));
+  mkdirSync(join(s, "repo/sub/deep"), { recursive: true }); mkdirSync(join(s, "plain"));
+  return { repo: join(s, "repo"), wt: join(s, "repo/.worktrees/ABC-7"), herdr: join(s, ".herdr/worktrees/repo/feat-y"), plain: join(s, "plain") };
+}
 
-  H.spaces = [space("ABC-7", { folder: "/other/.worktrees/ABC-7" })];
+test("identity: every worktree of a repository is one project, wherever it lives; a folder outside git is itself", async () => {
+  const g = gitLayout();
+  for (const f of [g.repo, join(g.repo, "sub/deep"), g.wt, g.herdr]) assert.deepEqual(await identity(f), { id: g.repo }, f);
+  assert.deepEqual(await identity(g.plain), { id: g.plain }, "git says: not a git repository");
+  assert.ok((await identity("/nonexistent/x")).error, "a folder git can't enter is unresolved");
+});
+
+test("identity (R6): only exit 0 with one absolute path is a repository; any failure other than not-a-repo is unresolved", async () => {
+  const answer = (r) => { H.exec = async () => r; };
+  answer({ code: 0, stdout: "--path-format=absolute\n.git\n", stderr: "" }); // git < 2.31 echoes the unknown flag
+  assert.match((await identity("/w")).error, /unexpected git output: --path-format=absolute/);
+  answer({ code: 0, stdout: ".git\n", stderr: "" });
+  assert.ok((await identity("/w")).error, "relative output");
+  answer({ code: 0, stdout: "", stderr: "" });
+  assert.ok((await identity("/w")).error, "empty output");
+  answer({ code: 128, stdout: "", stderr: "fatal: detected dubious ownership in repository at '/w'\n" });
+  assert.match((await identity("/w")).error, /dubious ownership/);
+  H.exec = async () => { throw new Error("spawn env ENOENT"); };
+  assert.equal((await identity("/w")).error, "spawn env ENOENT");
+  answer(NOT_A_REPO);
+  assert.deepEqual(await identity("/w"), { id: "/w" });
+  answer({ code: 0, stdout: "/r/.git\n", stderr: "" });
+  assert.deepEqual(await identity("/r/.worktrees/x"), { id: "/r" });
+});
+
+test("identity (R6): a git failure is not cached, migrates nothing and writes no marker; a later success migrates", async () => {
+  H.props = {}; H.spaces = [space("ABC-7")];
+  const raw = legacy({ new_in: "Old" });
+  let fail = true;
+  H.exec = (...a) => (fail && isGit(a) ? Promise.resolve({ code: 128, stdout: "", stderr: "fatal: unsafe repository\n" }) : DEFAULTS.exec(...a));
+  const view = await mount();
+  assert.equal(marker(), undefined, "no marker");
+  assert.equal(H.shared.size, 0, "nothing imported");
+  assert.equal(view.ids.size, 0, "nothing cached");
+  assert.match(view.unresolved, /^Saved settings not applied: git could not tell this space's project \(fatal: unsafe repository\)\.$/);
+  await click(view, "tn-settings-open");
+  assert.equal(view.form, undefined);
+  assert.match(view.message, /^Settings need this space's project, and git could not tell it: fatal: unsafe repository$/);
+  fail = false;
+  H.spaces = [space("DEF-8")]; render(view); await settle();
+  H.spaces = [space("ABC-7")]; render(view); await settle();
+  assert.equal(marker(), "imported");
+  assert.deepEqual(H.shared.get(KEY), { settings: JSON.parse(raw), legacy: raw });
+  assert.equal(view.unresolved, null);
+});
+
+test("settings: kept per project, shared by the repository's worktrees wherever they live", async () => {
+  const g = gitLayout(), mine = makeVault({}, "mine");
+  H.props = { vault: makeVault({}) };
+  H.spaces = [space("ABC-7", { folder: g.herdr })];
   const view = await mount();
   await click(view, "tn-settings-open");
-  assert.equal(view.form.project, "/other");
+  assert.equal(view.form.project, g.repo);
   render(view);
   assert.ok(!UI.labels.has("tn-settings-elsewhere"), "no warning in its own project");
-  H.spaces = [space("ABC-7", { folder: "/repo/.worktrees/ABC-7" })];
-  assert.equal(view.form.project, "/other", "the form stays on its project after a space switch");
-  assert.match(label(view, "tn-settings-elsewhere"), /another project/);
-  view.form.inputs.new_in.set_value("Inbox");
+  view.form.inputs.vault.set_value(mine);
   await click(view, "tn-settings-save");
-  assert.equal(JSON.parse(localStorage.getItem("settings:/other")).new_in, "Inbox");
-  assert.equal(JSON.parse(localStorage.getItem("settings:/repo")).new_in, undefined);
+  assert.equal(saved(g.repo).vault, mine);
+  await until(() => view.message?.endsWith("/mine"), "reload with the project's vault");
+
+  H.props = { vault: makeVault({}), other: 1 }; // another panel, other props, in the worktree under the repo
+  H.spaces = [space("ABC-7", { folder: g.wt })];
+  const other = await mount();
+  assert.equal(other.current().vault, mine, "same project, same settings");
+  H.spaces = [space("ABC-7", { folder: g.plain })];
+  render(other);
+  await until(() => other.current().project === g.plain, "plain folder resolved");
+  assert.notEqual(other.current().vault, mine, "a plain folder is its own project");
+
+  await click(other, "tn-settings-open");
+  H.spaces = [space("ABC-7", { folder: g.wt })];
+  assert.equal(other.form.project, g.plain, "the form stays on its project after a space switch");
+  assert.match(label(other, "tn-settings-elsewhere"), /another project/);
+  other.form.inputs.new_in.set_value("Inbox");
+  await click(other, "tn-settings-save");
+  assert.equal(saved(g.plain).new_in, "Inbox");
+  assert.equal(saved(g.repo).new_in, "");
+});
+
+// --- N2: settings in shared state, migrated from per-props localStorage --------------------------------
+
+const KEY = settingsKey("/work/ABC-7");
+const legacy = (s) => { localStorage.setItem("settings:/work/ABC-7", JSON.stringify(s)); return localStorage.getItem("settings:/work/ABC-7"); };
+const marker = () => JSON.parse(localStorage.getItem("migrated:/work/ABC-7") ?? "null")?.outcome;
+const notice = /^Kept this project's shared settings/;
+
+test("migration (R1): runs when localStorage.getItem returns undefined for a missing key, as Herdr 0.1.20 does", async () => {
+  assert.equal(localStorage.getItem("migrated:/work/ABC-7"), undefined, "the mock behaves like Herdr");
+  H.props = {}; H.spaces = [space("ABC-7")];
+  const raw = legacy({ new_in: "Old" });
+  const view = await mount();
+  assert.equal(marker(), "imported");
+  assert.equal(saved("/work/ABC-7").new_in, "Old");
+  assert.equal(localStorage.getItem("settings:/work/ABC-7"), raw, "the legacy value stays");
+  assert.equal(view.notice, undefined);
+  localStorage.removeItem("settings:/work/ABC-7"); localStorage.removeItem("migrated:/work/ABC-7");
+  H.shared.clear();
+  await mount();
+  assert.equal(marker(), "none", "no legacy value: an explicit outcome");
+  assert.equal(H.shared.size, 0);
+});
+
+test("migration: this store's old settings are imported once, with the raw string; the old key stays", async () => {
+  const v1 = makeVault({}, "v1");
+  H.props = {}; H.spaces = [space("ABC-7")];
+  const raw = legacy({ vault: v1, new_in: "" });
+  const a = await mount();
+  assert.deepEqual(H.shared.get(KEY), { settings: JSON.parse(raw), legacy: raw });
+  assert.equal(marker(), "imported");
+  assert.ok(a.message.endsWith("/v1"), "the panel uses the imported vault");
+  const sets = H.sets;
+  const b = await mount(); // a second start with the same props (same store)
+  assert.equal(H.sets, sets, "nothing written again");
+  assert.equal(b.notice, undefined);
+  assert.equal(localStorage.getItem("settings:/work/ABC-7"), raw, "the old key is kept");
+});
+
+test("migration: an old value never comes back after the shared value changed", async () => {
+  const v1 = makeVault({}, "v1"), v2 = makeVault({}, "v2");
+  H.props = {}; H.spaces = [space("ABC-7")];
+  const raw = legacy({ vault: v1 });
+  const a = await mount();
+  await click(a, "tn-settings-open");
+  a.form.inputs.vault.set_value(v2);
+  await click(a, "tn-settings-save");
+  assert.equal(saved("/work/ABC-7").vault, v2);
+  assert.equal(H.shared.get(KEY).legacy, raw, "the imported raw string is kept through saves");
+
+  localStorage.removeItem("migrated:/work/ABC-7"); // even with this store's marker lost
+  const b = await mount();
+  assert.equal(saved("/work/ABC-7").vault, v2);
+  assert.equal(marker(), "same");
+  assert.equal(b.notice, undefined);
+
+  H.props = { other: 1 }; // another store holding the same old value: no conflict, no import
+  localStorage.setItem("settings:/work/ABC-7", raw);
+  const c = await mount();
+  assert.equal(marker(), "same");
+  assert.equal(c.notice, undefined);
+  assert.equal(saved("/work/ABC-7").vault, v2);
+
+  H.shared.clear(); // shared state lost (a corrupt shared.json), markers still set: no automatic import
+  const d = await mount();
+  assert.equal(H.shared.size, 0);
+  await click(d, "tn-settings-open");
+  assert.ok(UI.clicks.has("tn-settings-old"), "the form offers this panel's old settings");
+  await click(d, "tn-settings-old");
+  assert.equal(d.form.inputs.vault.value(), v1);
+  assert.equal(H.shared.size, 0, "recovery fills the form only; Save keeps it");
+});
+
+test("two panels with different props share settings; a different old value keeps the shared one, with one notice", async () => {
+  const v1 = makeVault({}, "v1"), v2 = makeVault({}, "v2");
+  H.spaces = [space("ABC-7")];
+  H.props = { tag: "a" }; const rawA = legacy({ vault: v1 });
+  H.props = { tag: "b" }; const rawB = legacy({ vault: v2 });
+  H.props = { tag: "a" }; const a = await mount();
+  H.props = { tag: "b" }; const b = await mount();
+  assert.equal(saved("/work/ABC-7").vault, v1, "the first panel to load imported");
+  assert.equal(b.current().vault, v1, "the other panel sees the shared settings");
+  assert.equal(marker(), "conflict");
+  assert.match(b.notice, notice);
+  render(b);
+  assert.ok([...UI.labels.values()].some((l) => notice.test(l)), "the notice is shown");
+  assert.equal(a.notice, undefined);
+  H.props = { tag: "b" };
+  const b2 = await mount();
+  assert.equal(b2.notice, undefined, "one notice per store");
+
+  await click(b, "tn-settings-open");
+  assert.equal(b.notice, null, "opening Settings clears the notice");
+  await click(b, "tn-settings-old");
+  assert.equal(b.form.inputs.vault.value(), v2);
+  await click(b, "tn-settings-save");
+  assert.equal(saved("/work/ABC-7").vault, v2, "explicit recovery");
+  H.props = { tag: "a" }; assert.equal(localStorage.getItem("settings:/work/ABC-7"), rawA, "old keys kept");
+  H.props = { tag: "b" }; assert.equal(localStorage.getItem("settings:/work/ABC-7"), rawB);
+});
+
+test("settings: a save over another panel's change asks first: Reload form or Overwrite", async () => {
+  H.spaces = [space("ABC-7")];
+  H.props = { tag: "a" }; const a = await mount();
+  H.props = { tag: "b" }; const b = await mount();
+  H.props = { tag: "a" };
+  await click(a, "tn-settings-open");
+  a.form.inputs.new_in.set_value("A");
+  H.props = { tag: "b" };
+  await click(b, "tn-settings-open");
+  b.form.inputs.new_in.set_value("B");
+  await click(b, "tn-settings-save");
+  H.props = { tag: "a" };
+  await click(a, "tn-settings-save");
+  assert.ok(a.form, "the form stays open");
+  assert.equal(saved("/work/ABC-7").new_in, "B", "the other panel's save is kept");
+  assert.match(label(a, "tn-settings-stale-text"), /^Another panel saved these settings since you opened this form: .*New notes in B/);
+  await click(a, "tn-settings-reload");
+  assert.equal(a.form.inputs.new_in.value(), "B");
+  assert.equal(a.form.stale, null);
+  a.form.inputs.new_in.set_value("A2");
+  await click(a, "tn-settings-save");
+  assert.equal(a.form, null);
+  assert.equal(saved("/work/ABC-7").new_in, "A2");
+
+  await click(a, "tn-settings-open");
+  a.form.inputs.new_in.set_value("A3");
+  H.shared.set(KEY, { settings: { new_in: "C" }, legacy: null }); // another panel again
+  await click(a, "tn-settings-save");
+  assert.ok(a.form);
+  await click(a, "tn-settings-overwrite");
+  assert.equal(a.form, null);
+  assert.equal(saved("/work/ABC-7").new_in, "A3");
+});
+
+test("refresh: another panel's save shows when this panel regains focus, on a project change and when the form opens", async () => {
+  const v1 = makeVault({}, "v1"), v2 = makeVault({}, "v2"), v3 = makeVault({}, "v3");
+  H.props = {}; H.spaces = [space("ABC-7")];
+  H.shared.set(KEY, { settings: { vault: v1 }, legacy: null });
+  const view = await mount();
+  assert.ok(view.message.endsWith("/v1"));
+  H.shared.set(KEY, { settings: { vault: v2 }, legacy: null }); // another panel saved; nothing re-renders this one
+  await settle();
+  assert.ok(view.message.endsWith("/v1"));
+  H.focused = { space: "ABC-7", tab: "t", pane: "notes", terminal: null, cwd: null }; // focus comes back: Herdr renders
+  render(view);
+  await until(() => view.message?.endsWith("/v2"), "reload on focus");
+
+  H.shared.set(settingsKey("/work/DEF-8"), { settings: { vault: v3 }, legacy: null });
+  H.spaces = [space("DEF-8")];
+  render(view);
+  await until(() => view.message?.endsWith("/v3"), "reload on a project change");
+
+  H.shared.set(settingsKey("/work/DEF-8"), { settings: { vault: v3, new_in: "Y" }, legacy: null });
+  await click(view, "tn-settings-open");
+  assert.equal(view.form.inputs.new_in.value(), "Y", "the form opens on the current shared value");
 });
 
 test("flags: creating and editing are off unless allowed, and the form turns them on", async () => {
@@ -618,7 +850,7 @@ test("flags: creating and editing are off unless allowed, and the form turns the
 test("a stale load that finishes after a space switch is dropped", async () => {
   H.props = { vault: ticketVault() };
   const calls = [];
-  H.exec = (...a) => { const d = deferred(); calls.push({ a, d }); return d.promise; };
+  H.exec = (...a) => { if (isGit(a)) return DEFAULTS.exec(...a); const d = deferred(); calls.push({ a, d }); return d.promise; }; // git: the project
   H.spaces = [space("ABC-1")];
   const view = new LinkedNotes();
   view.init({}, cx);
@@ -642,7 +874,7 @@ test("settings: Cancel releases the form inputs and drops the changes", async ()
   await click(view, "tn-settings-cancel");
   assert.equal(view.form, null);
   assert.ok(inputs.every((i) => i.released), "inputs released");
-  assert.equal(localStorage.getItem("settings:/work/ABC-7"), null);
+  assert.equal(H.shared.get(settingsKey("/work/ABC-7")), undefined);
 });
 
 test("herdr-app check: mounting starts no exec, file read, watch or rename", async () => {
@@ -741,7 +973,7 @@ test("context: focusing the Notes pane itself keeps the open editor and reloads 
   const [s] = fixture("1-split-mod-pane.json");
   H.props = { vault: makeVault({ "discount-codes/index.md": "# dc\n" }) };
   let searches = 0;
-  H.exec = async (...a) => { searches++; return DEFAULTS.exec(...a); };
+  H.exec = async (...a) => { if (a[0] === "sh") searches++; return DEFAULTS.exec(...a); };
   use(s.atInit);
   const view = new LinkedNotes();
   view.init({}, cx);
@@ -918,4 +1150,64 @@ test("context: without a vault, the repo and a worktree nested in it are differe
   terminal("SQ-1", r, null);
   render(view);
   await until(() => view.doc?.path === join(r, "notes/SQ-1.md"), "nested worktree -> root reloads");
+});
+
+// --- P3 ---------------------------------------------------------------------------------------------
+
+test("settings: non-string values in shared state or props are ignored, never crash render", async () => {
+  const root = ticketVault();
+  H.props = { vault: root, template: 7 }; H.spaces = [space("ABC-1")];
+  H.shared.set(settingsKey("/work/ABC-1"), { settings: { vault: 5, new_in: { a: 1 }, template: ["x"], allow_edit: true }, legacy: null });
+  const view = await mount();
+  assert.ok(view.doc.path.endsWith("ABC-1-index.md"), "the props vault applies");
+  await click(view, "tn-settings-open");
+  assert.equal(view.form.inputs.vault.value(), root);
+  assert.equal(view.form.inputs.new_in.value(), "");
+  assert.equal(view.form.inputs.template.value(), "");
+  H.shared.set(settingsKey("/work/ABC-1"), { settings: { vault: 9, new_in: null }, legacy: null }); // another panel, hand-edited
+  await click(view, "tn-settings-save");
+  assert.match(label(view, "tn-settings-stale-text"), /Notes folder \(default\)/);
+  H.props = { vault: 3 }; H.shared.clear();
+  render(view);
+});
+
+test("settings: a sibling worktree outside the repo is the same project, a plain folder is another", async () => {
+  const g = gitLayout();
+  H.props = { vault: makeVault({}) };
+  H.spaces = [space("ABC-7", { folder: g.wt })];
+  const view = await mount();
+  await click(view, "tn-settings-open");
+  assert.equal(view.form.project, g.repo);
+  H.spaces = [space("ABC-7", { folder: g.herdr })]; // seen first while the form waits
+  UI.labels.clear(); render(view);
+  assert.ok(!UI.labels.has("tn-settings-elsewhere"), "unresolved yet: no claim either way");
+  await until(() => view.ids.has(g.herdr), "sibling resolved"); UI.labels.clear(); render(view);
+  assert.ok(!UI.labels.has("tn-settings-elsewhere"), "same repository: no another-project line");
+  H.spaces = [space("ABC-7", { folder: g.plain })];
+  render(view); await until(() => view.ids.has(g.plain), "plain resolved");
+  assert.match(label(view, "tn-settings-elsewhere"), /another project/);
+});
+
+test("editors are released when leaving them: switching notes, View and Discard", async () => {
+  const root = ticketVault();
+  H.props = { vault: root }; H.spaces = [space("ABC-1")];
+  const view = await mount();
+  await editIndex(view, "one");
+  let e = editor(view);
+  await click(view, "tn-file-1");
+  await until(() => view.doc?.path.endsWith("ABC-1-plan.md"), "plan shown");
+  assert.ok(e.released, "switching notes releases the editor");
+  await editIndex(view, "two");
+  e = editor(view);
+  await click(view, "tn-mode");
+  await until(() => editor(view) === null, "View closes the editor");
+  assert.ok(e.released, "View releases the editor");
+  await editIndex(view, "three");
+  e = editor(view);
+  writeFileSync(join(root, "Tickets/ABC-1/ABC-1-plan.md"), "theirs");
+  await click(view, "tn-save");
+  assert.equal(view.doc.conflict, "changed");
+  await click(view, "tn-discard");
+  assert.ok(e.released, "Discard releases the editor");
+  assert.equal(view.doc.base, "theirs");
 });
