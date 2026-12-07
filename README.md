@@ -36,7 +36,12 @@ To remove the mod, see [Uninstall](#uninstall). Tested with Herdr 0.1.20.
 
 ![The Settings form](docs/settings.png)
 
-The easiest way: click **Settings** in the panel's header. It edits whether the panel may create and edit notes, the notes folder, where new notes go, the template, and the new note's file name. **Save** applies them at once; **Cancel** or `Escape` drops your changes. Settings are kept per project, in Herdr's storage for this mod, and override the same `props`. A project is the repository folder above `.worktrees/`, so a repo and all its worktrees share settings; any other space folder is its own project. Worktrees kept outside `<repo>/.worktrees/` count as separate projects.
+The easiest way: click **Settings** in the panel's header. It edits whether the panel may create and edit notes, the notes folder, where new notes go, the template, and the new note's file name. **Save** applies them at once; **Cancel** or `Escape` drops your changes. Settings override the same `props` and are kept per project:
+
+- A project is a git repository: the repository and all its worktrees share settings, wherever the worktrees live (`<repo>/.worktrees/`, `~/.herdr/worktrees/`, a sibling folder). A space folder outside git is its own project. Remote spaces have no settings (they are not supported).
+- Every Notes panel of a project sees the same settings, whatever its `props`. They are stored in Herdr's shared state (`~/.config/herdr-app/shared.json`, key `cx-linked-notes.settings.v1:<repository folder>`).
+- Between panels, the last save wins. A panel shows another panel's save the next time Herdr redraws it (when you focus it, or switch space or project), and the form always opens on the current value. If another panel saved while your form was open, **Save** shows its settings and lets you **Reload form** or **Overwrite**.
+- Versions before shared settings kept them per panel `props`, in Herdr's storage for this mod. Those values are kept, never deleted. Each panel imports its old value once, only when the project has no shared settings yet. If its old value differs from the shared one, the panel keeps the shared one and says so once; **Settings > Use this panel's old settings** puts the old value back into the form, and **Save** keeps it.
 
 You can also set them in the key binding's (or layout block's) `props`. Point the panel at your notes folder with `vault`. A leading `~` means your home folder, and a relative path starts from your home folder.
 

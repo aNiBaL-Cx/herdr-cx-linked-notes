@@ -23,8 +23,8 @@ export const H = {
 };
 // Back to a clean slate; each test's beforeEach calls this.
 export function reset() {
-  Object.assign(H, { spaces: [], panes: [], runs: [], props: {}, watches: [], checking: false, focused: null, window: null, zoom: 1 });
-  localStorage.clear();
+  Object.assign(H, { spaces: [], panes: [], runs: [], props: {}, watches: [], checking: false, focused: null, window: null, zoom: 1, sets: 0 });
+  H.shared.clear(); stores.clear();
 }
 
 // Herdr host calls do nothing inside render; the tests' render() sets this flag, and these throw.
@@ -61,10 +61,16 @@ export const theme = () => new Proxy({}, { get: (_t, k) => {
 } });
 export const settings = () => ({ font_family: "Mono", zoom: H.zoom });
 
-const store = new Map();
+// Like Herdr: one shared state for every copy (unset is null, values copied, plain data only), and one
+// localStorage store per props value. Tests switch copies' stores by setting H.props.
+H.shared = new Map();
+export const shared = (k) => (H.shared.has(k) ? structuredClone(H.shared.get(k)) : null);
+export const setShared = (k, v) => { H.shared.set(k, structuredClone(v ?? null)); H.sets++; return null; };
+const stores = new Map();
+const store = () => { const k = JSON.stringify(H.props ?? null); if (!stores.has(k)) stores.set(k, new Map()); return stores.get(k); };
 globalThis.localStorage = {
-  getItem: (k) => (store.has(k) ? store.get(k) : null),
-  setItem: (k, v) => store.set(k, String(v)),
-  removeItem: (k) => store.delete(k),
-  clear: () => store.clear(),
+  getItem: (k) => (store().has(k) ? store().get(k) : null),
+  setItem: (k, v) => store().set(k, String(v)),
+  removeItem: (k) => store().delete(k),
+  clear: () => store().clear(),
 };
