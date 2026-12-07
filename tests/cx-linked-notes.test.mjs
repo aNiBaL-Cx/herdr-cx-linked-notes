@@ -432,7 +432,7 @@ test("edit, save, view round trip; a clean switch needs no save", async () => {
   await editIndex(view, "saved text");
   assert.equal(label(view, "tn-save"), "Save •");
   await click(view, "tn-mode");
-  assert.equal(editor(view), null);
+  await until(() => editor(view) === null, "view mode after the save"); // the save is async: slow CI runners finish it after click() returns
   assert.equal(readFileSync(file, "utf8"), "saved text");
   await click(view, "tn-file-2");
   assert.ok(view.doc.path.endsWith("ABC-1-qa.md"));
