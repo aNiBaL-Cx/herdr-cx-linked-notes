@@ -17,6 +17,7 @@ A [Herdr](https://herdr.dev) desktop mod that shows the Markdown notes linked to
 - **Create a missing note.** Once you allow it, with no notes yet, one click creates `<name>.md`, `<name>/index.md` or `<name>/<name>-index.md` from your template.
 - **Live updates.** Notes reload when another program changes them.
 - **Optional Obsidian integration.** One click opens the note in Obsidian. Without Obsidian, everything else works the same.
+- **Fits narrow panes.** Below 360 px the header buttons show icons only; hover any button, or the title, for what it does or the note's full path.
 
 ## Requirements
 

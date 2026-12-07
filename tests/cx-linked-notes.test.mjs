@@ -21,7 +21,7 @@ afterEach(() => { const errors = cx.errors.splice(0); assert.deepEqual(errors.ma
 beforeEach(() => {
   reset();
   Object.assign(H, DEFAULTS, { home: tmpdir() });
-  UI.clicks.clear(); UI.labels.clear();
+  UI.clicks.clear(); UI.labels.clear(); UI.tooltips.clear(); UI.sizes.clear();
   editors.length = 0;
   cx.timers.length = 0;
 });
@@ -786,6 +786,59 @@ test("context: a conflict waits until Discard, with no Switch button", async () 
   await click(view, "tn-discard");
   await until(() => view.doc?.path.endsWith("DEF-2-index.md"), "DEF-2 shown");
   assert.equal(readFileSync(file, "utf8"), "theirs");
+});
+
+// --- N3: header, tooltips, states ---------------------------------------------------------------
+
+test("header: the title's tooltip is the note's path with ~; actions carry tooltips", async () => {
+  H.home = realpathSync(tmpdir());
+  const root = ticketVault();
+  H.props = { vault: root };
+  H.spaces = [space("ABC-1")];
+  const view = await mount();
+  render(view);
+  assert.equal(UI.tooltips.get("tn-title"), `~${join(root, "Tickets/ABC-1/ABC-1-index.md").slice(H.home.length)}`);
+  for (const id of ["tn-mode", "tn-obsidian", "tn-settings-open"]) assert.ok(UI.tooltips.get(id), `${id} has a tooltip`);
+  assert.equal(UI.labels.get("tn-obsidian"), "Obsidian ↗");
+});
+
+test("header: below 360 px (after zoom) actions show icons only and keep their tooltips", async () => {
+  const root = ticketVault();
+  H.props = { vault: root };
+  H.spaces = [space("ABC-1")];
+  const view = await mount();
+  render(view);
+  const resize = (width) => { UI.sizes.get("cx-linked-notes")({ width, height: 600 }, cx); UI.labels.clear(); UI.tooltips.clear(); render(view); };
+  resize(359);
+  for (const id of ["tn-mode", "tn-obsidian", "tn-settings-open"]) {
+    assert.ok(!UI.labels.has(id), `${id} has no label`);
+    assert.ok(UI.tooltips.get(id), `${id} keeps its tooltip`);
+  }
+  H.zoom = 2; resize(700); // 350 px at zoom 2
+  assert.ok(!UI.labels.has("tn-obsidian"), "narrow after dividing by zoom");
+  H.zoom = 1; resize(360);
+  assert.equal(UI.labels.get("tn-obsidian"), "Obsidian ↗");
+  assert.equal(UI.labels.get("tn-settings-open"), "Settings");
+});
+
+test("states: no notes is a dim info line with a Create tooltip; a failed search is an error with a detail line", async () => {
+  const root = ticketVault();
+  H.props = { vault: root };
+  H.spaces = [space("XYZ-9")];
+  const view = await mount();
+  assert.equal(view.failed, false);
+  render(view);
+  assert.match(UI.labels.get("tn-note-0-text"), /^No notes for XYZ-9 in /);
+  assert.ok(!UI.labels.has("tn-note-0-detail"), "info stays one line");
+  assert.match(UI.tooltips.get("tn-create"), /XYZ-9\.md, then open it$/);
+  H.props = { vault: join(root, "missing") };
+  H.spaces = [space("XYZ-8")];
+  render(view);
+  await until(() => view.message?.startsWith("Notes folder not found"), "error");
+  assert.equal(view.failed, true);
+  UI.labels.clear(); render(view);
+  assert.equal(UI.labels.get("tn-note-0-text"), "Notes folder not found");
+  assert.equal(UI.labels.get("tn-note-0-detail"), join(root, "missing"));
 });
 
 // --- R3: focus moves between terminals without a re-render (Herdr 0.1.20, observed) ------------------
