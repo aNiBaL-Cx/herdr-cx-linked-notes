@@ -23,6 +23,7 @@ beforeEach(() => {
   Object.assign(H, DEFAULTS, { home: tmpdir() });
   UI.clicks.clear(); UI.labels.clear();
   editors.length = 0;
+  cx.timers.length = 0;
 });
 
 // --- helpers ----------------------------------------------------------------------------------
@@ -52,14 +53,19 @@ function deferred() {
 }
 
 // notify throws during render, as in GPUI; render() below marks that window.
+// timer.every only records its handler: poll() fires the ticks, so nothing re-renders on its own, as
+// with Herdr 0.1.20 on a focus change.
 const cx = {
-  errors: [], rendering: false,
-  notify() { if (cx.rendering) throw new Error("notify during render"); },
+  errors: [], rendering: false, notified: 0, timers: [],
+  notify() { if (cx.rendering) throw new Error("notify during render"); cx.notified++; },
   stop_propagation() {},
   // Like GPUI: calls the body at once and adopts its promise.
   spawn(fn) { const p = (async () => fn(cx))(); p.catch((e) => cx.errors.push(e)); return p; },
   sleep: () => new Promise(() => {}),
-  timer: { after: (ms, fn) => setTimeout(() => fn(cx), ms) },
+  timer: {
+    after: (ms, fn) => setTimeout(() => fn(cx), ms),
+    every(ms, fn) { const t = { ms, fn, cancelled: false, cancel() { t.cancelled = true; } }; cx.timers.push(t); return t; },
+  },
 };
 
 function render(view) { cx.rendering = globalThis.__rendering = true; try { view.render(cx); } finally { cx.rendering = globalThis.__rendering = false; } }
@@ -70,6 +76,14 @@ async function until(check, what = "condition") {
   throw new Error(`timed out waiting for ${what}`);
 }
 const settle = async () => { for (let i = 0; i < 20; i++) await tick(); };
+// One tick of every live timer.every; a notify then redraws, as GPUI would.
+async function poll(view) {
+  const before = cx.notified;
+  for (const t of cx.timers) if (!t.cancelled) t.fn(cx);
+  if (cx.notified !== before) render(view);
+  await settle();
+  render(view);
+}
 
 async function mount() {
   const view = new LinkedNotes();
@@ -644,6 +658,7 @@ test("herdr-app check: mounting starts no exec, file read, watch or rename", asy
   assert.deepEqual(calls, []);
   assert.equal(H.watches.length, 0);
   assert.deepEqual(H.runs, []);
+  assert.equal(cx.timers.length, 0, "no timer");
 });
 
 // --- context (N1): which terminal, which names, and when the panel waits ------------------------------
@@ -766,4 +781,66 @@ test("context: a conflict waits until Discard, with no Switch button", async () 
   await click(view, "tn-discard");
   await until(() => view.doc?.path.endsWith("DEF-2-index.md"), "DEF-2 shown");
   assert.equal(readFileSync(file, "utf8"), "theirs");
+});
+
+// --- R3: focus moves between terminals without a re-render (Herdr 0.1.20, observed) ------------------
+
+// Two terminals in one space; `focus` is "a" (ABC-1 worktree) or "b" (DEF-2 worktree).
+function twoTerminals(focus) {
+  H.spaces = [space("work", { tabs: [{ id: "tb" }] })];
+  H.panes = [{ pane: "a", terminal: "ta", tab: "tb", cwd: "/r/.worktrees/ABC-1", branch: null },
+    { pane: "b", terminal: "tb", tab: "tb", cwd: "/r/.worktrees/DEF-2", branch: null }];
+  const p = H.panes.find((x) => x.pane === focus);
+  H.focused = { space: "work", tab: "tb", pane: p.pane, terminal: p.terminal, cwd: p.cwd };
+}
+
+test("context: a focus change between terminals shows the new notes within one tick, both ways, with no render trigger", async () => {
+  H.props = { vault: ticketVault() };
+  twoTerminals("a");
+  const view = await mount();
+  assert.ok(view.doc.path.endsWith("ABC-1-index.md"));
+  assert.equal(cx.timers.filter((t) => !t.cancelled).length, 1, "one timer");
+  assert.equal(cx.timers[0].ms, 1000);
+  twoTerminals("b");
+  await settle();
+  assert.ok(view.doc.path.endsWith("ABC-1-index.md"), "nothing re-renders by itself");
+  await poll(view);
+  await until(() => view.doc?.path.endsWith("DEF-2-index.md"), "DEF-2 shown after one tick");
+  twoTerminals("a");
+  await poll(view);
+  await until(() => view.doc?.path.endsWith("ABC-1-index.md"), "ABC-1 shown after one tick");
+  await view.close();
+  assert.ok(cx.timers.every((t) => t.cancelled), "close cancels the timer");
+});
+
+test("context: a tick with an unchanged key searches nothing and redraws nothing", async () => {
+  H.props = { vault: ticketVault() };
+  twoTerminals("a");
+  let searches = 0;
+  H.exec = async (...a) => { searches++; return DEFAULTS.exec(...a); };
+  const view = await mount();
+  assert.equal(searches, 1);
+  const notified = cx.notified;
+  await poll(view);
+  H.panes[0].cwd = H.focused.cwd = "/r/.worktrees/ABC-1/src"; // a cd that keeps the names keeps the key
+  await poll(view); await poll(view);
+  assert.equal(searches, 1);
+  assert.equal(cx.notified, notified);
+});
+
+test("context: a focus change with an open edit shows the notice and keeps the edit", async () => {
+  H.props = { vault: ticketVault() };
+  twoTerminals("a");
+  let searches = 0;
+  H.exec = async (...a) => { searches++; return DEFAULTS.exec(...a); };
+  const view = await mount();
+  await editIndex(view, "mine");
+  twoTerminals("b");
+  await poll(view); await poll(view);
+  assert.equal(editor(view)?.value(), "mine");
+  assert.ok(view.doc.path.endsWith("ABC-1-index.md"));
+  assert.equal(label(view, "tn-next"), "New context: DEF-2");
+  assert.equal(searches, 1);
+  await click(view, "tn-switch");
+  await until(() => view.doc?.path.endsWith("DEF-2-index.md"), "Switch loads DEF-2");
 });
