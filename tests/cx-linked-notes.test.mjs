@@ -9,7 +9,7 @@ import assert from "node:assert/strict";
 import { mkdtempSync, mkdirSync, writeFileSync, readFileSync, symlinkSync, realpathSync, chmodSync, existsSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, dirname } from "node:path";
-import { H } from "herdr";
+import { H, reset } from "herdr";
 import { UI } from "gpui-kit";
 import { editors, TextView } from "gpui-base";
 import LinkedNotes, { findNotes, match, subject, frontmatter } from "../mods/cx-linked-notes/main.js";
@@ -19,8 +19,8 @@ const DEFAULTS = { exec: H.exec, read: H.read, write: H.write };
 afterEach(() => { const errors = cx.errors.splice(0); assert.deepEqual(errors.map(String), []); });
 
 beforeEach(() => {
-  Object.assign(H, DEFAULTS, { spaces: [], panes: [], runs: [], props: {}, home: tmpdir(), watches: [] });
-  localStorage.clear();
+  reset();
+  Object.assign(H, DEFAULTS, { home: tmpdir() });
   UI.clicks.clear(); UI.labels.clear();
   editors.length = 0;
 });
@@ -203,8 +203,8 @@ test("6. typing during a save stays unsaved and is saved before navigation", asy
   assert.equal(readFileSync(file, "utf8"), "v1");
   assert.equal(label(view, "tn-save"), "Save •");
   await click(view, "tn-file-1");
-  assert.equal(readFileSync(file, "utf8"), "v2");
-  assert.ok(view.doc.path.endsWith("ABC-1-plan.md"));
+  await until(() => view.doc.path.endsWith("ABC-1-plan.md"), "plan shown");
+  assert.equal(readFileSync(file, "utf8"), "v2", "saved before navigation");
 });
 
 test("7. a watcher reload cannot replace an edit typed while it read the file", async () => {
@@ -218,9 +218,8 @@ test("7. a watcher reload cannot replace an edit typed while it read the file", 
   await settle();
   editor(view).type("mine");
   held.resolve("theirs");
-  await settle();
+  await until(() => view.doc.changed, "reload noticed the outside change");
   assert.equal(editor(view).value(), "mine");
-  assert.ok(view.doc.changed);
 });
 
 test("7b. a clean editor takes an outside change without stealing focus", async () => {
@@ -406,7 +405,7 @@ test("edit, save, view round trip; a clean switch needs no save", async () => {
   await editIndex(view, "saved text");
   assert.equal(label(view, "tn-save"), "Save •");
   await click(view, "tn-mode");
-  assert.equal(editor(view), null);
+  await until(() => editor(view) === null, "view mode after the save"); // the save is async: slow CI runners finish it after click() returns
   assert.equal(readFileSync(file, "utf8"), "saved text");
   await click(view, "tn-file-2");
   assert.ok(view.doc.path.endsWith("ABC-1-qa.md"));
@@ -430,6 +429,7 @@ test("create: a missing note is made from the template and opens in the editor",
   const view = await mount();
   assert.equal(label(view, "tn-create"), "Create ABC-7.md");
   await click(view, "tn-create");
+  await until(() => editor(view), "created note open");
   const file = join(root, "ABC-7.md"), text = readFileSync(file, "utf8");
   assert.match(text, /^# ABC-7\nCreated \d{4}-\d{2}-\d{2}\n$/);
   assert.equal(view.doc.path, file);
@@ -449,6 +449,7 @@ test("create: new_as folder writes <name>/index.md inside new_in, listed first",
   const v2 = await mount();
   assert.equal(label(v2, "tn-create"), "Create ABC-8/index.md");
   await click(v2, "tn-create");
+  await until(() => v2.files[0], "created note listed");
   assert.equal(readFileSync(join(empty, "Tickets/ABC-8/index.md"), "utf8"), "# ABC-8\n");
   assert.equal(v2.files[0].label, "index");
 
@@ -456,6 +457,7 @@ test("create: new_as folder writes <name>/index.md inside new_in, listed first",
   const v3 = await mount();
   assert.equal(label(v3, "tn-create"), "Create ABC-9/ABC-9-index.md");
   await click(v3, "tn-create");
+  await until(() => editor(v3), "created note open");
   assert.equal(readFileSync(join(empty, "Tickets/ABC-9/ABC-9-index.md"), "utf8"), "# ABC-9\n");
 });
 
@@ -465,12 +467,14 @@ test("create: refuses a folder outside the notes folder, a missing template and 
   H.props = { vault: root, new_in: "../out" };
   let view = await mount();
   await click(view, "tn-create");
+  await until(() => view.message, "refusal shown");
   assert.match(view.message, /new_in must be a folder inside/);
   assert.ok(!existsSync(join(dirname(root), "out")));
 
   H.props = { vault: root, template: "nope.md" };
   view = await mount();
   await click(view, "tn-create");
+  await until(() => view.message, "refusal shown");
   assert.match(view.message, /template not found: nope.md/);
   assert.ok(!existsSync(join(root, "ABC-7.md")));
 
@@ -478,6 +482,7 @@ test("create: refuses a folder outside the notes folder, a missing template and 
   view = await mount();
   writeFileSync(join(root, "ABC-7.md"), "theirs\n"); // appears after the search
   await click(view, "tn-create");
+  await until(() => view.message, "refusal shown");
   assert.match(view.message, /Could not create the note: .*changed outside Herdr/);
   assert.equal(readFileSync(join(root, "ABC-7.md"), "utf8"), "theirs\n");
 });
@@ -488,7 +493,8 @@ test("settings: saved from the panel, they override props and reload the panel",
   const first = makeVault({}), second = makeVault({ "Templates/t.md": "# {{title}} from t\n" });
   H.props = { vault: first }; H.spaces = [space("ABC-7")];
   const view = await mount();
-  assert.match(view.message, new RegExp(`No notes for ABC-7 in ${first}`));
+  const shown = first.startsWith(`${H.home}/`) ? `~${first.slice(H.home.length)}` : first; // Linux: tmpdir() is the mock home
+  assert.equal(view.message, `No notes for ABC-7 in ${shown}`);
   await click(view, "tn-settings-open");
   const fields = Object.fromEntries(Object.entries(view.form.inputs));
   assert.equal(fields.vault.value(), first, "form starts from props");
@@ -499,7 +505,7 @@ test("settings: saved from the panel, they override props and reload the panel",
   await click(view, "tn-settings-save");
   assert.equal(view.form, null);
   assert.ok(Object.values(fields).every((i) => i.released), "inputs released");
-  await until(() => view.message?.includes(second), "reload with the new folder");
+  await until(() => view.message?.endsWith(second.slice(H.home.length)), "reload with the new folder");
   assert.equal(label(view, "tn-create"), "Create ABC-7/index.md");
   await click(view, "tn-create");
   assert.equal(readFileSync(join(second, "Tickets/ABC-7/index.md"), "utf8"), "# ABC-7 from t\n");
@@ -567,4 +573,54 @@ test("flags: creating and editing are off unless allowed, and the form turns the
   await click(view, "tn-create");
   await until(() => view.doc?.editor, "created note opens in the editor");
   assert.equal(readFileSync(join(root, "ABC-2.md"), "utf8"), "# ABC-2\n");
+});
+
+test("a stale load that finishes after a space switch is dropped", async () => {
+  H.props = { vault: ticketVault() };
+  const calls = [];
+  H.exec = (...a) => { const d = deferred(); calls.push({ a, d }); return d.promise; };
+  H.spaces = [space("ABC-1")];
+  const view = new LinkedNotes();
+  view.init({}, cx);
+  await settle();
+  H.spaces = [space("DEF-2")]; render(view); await settle();
+  assert.equal(calls.length, 2);
+  calls[1].d.resolve(await DEFAULTS.exec(...calls[1].a));
+  await until(() => view.doc, "DEF-2 shown");
+  calls[0].d.resolve(await DEFAULTS.exec(...calls[0].a));
+  await settle();
+  assert.ok(view.doc.path.endsWith("DEF-2-index.md"), "the late ABC-1 result changed nothing");
+  assert.equal(view.files.length, 1);
+});
+
+test("settings: Cancel releases the form inputs and drops the changes", async () => {
+  H.props = { vault: makeVault({}) }; H.spaces = [space("ABC-7")];
+  const view = await mount();
+  await click(view, "tn-settings-open");
+  const inputs = Object.values(view.form.inputs);
+  inputs[0].set_value("/elsewhere");
+  await click(view, "tn-settings-cancel");
+  assert.equal(view.form, null);
+  assert.ok(inputs.every((i) => i.released), "inputs released");
+  assert.equal(localStorage.getItem("settings:/work/ABC-7"), null);
+});
+
+test("herdr-app check: mounting starts no exec, file read, watch or rename", async () => {
+  H.checking = true;
+  H.props = { vault: ticketVault() };
+  H.spaces = [space("ABC-1")];
+  H.panes = [{ pane: "p1", mod: "cx-linked-notes", name: "" }];
+  const calls = [];
+  H.exec = async (...a) => { calls.push(["exec", a]); return DEFAULTS.exec(...a); };
+  H.read = async (...a) => { calls.push(["read", a]); return DEFAULTS.read(...a); };
+  H.write = async (...a) => { calls.push(["write", a]); return DEFAULTS.write(...a); };
+  const view = new LinkedNotes();
+  view.init({}, cx);
+  render(view);
+  H.spaces = [space("DEF-2")]; // render schedules a deferred load on a space switch
+  render(view);
+  await settle();
+  assert.deepEqual(calls, []);
+  assert.equal(H.watches.length, 0);
+  assert.deepEqual(H.runs, []);
 });

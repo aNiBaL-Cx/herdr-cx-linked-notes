@@ -27,6 +27,7 @@
     "checkJs": true,
     "strict": true,
     "strictNullChecks": false,
-    "noEmit": true
+    "noEmit": true,
+    "paths": { "herdr": ["./herdr.d.ts"] }
   }
 }

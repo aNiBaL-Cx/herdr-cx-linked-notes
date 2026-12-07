@@ -6,6 +6,8 @@ A [Herdr](https://herdr.dev) desktop mod that shows the Markdown notes linked to
 
 ![A ticket note open in the panel beside a terminal](preview.png)
 
+*The panel in a customised layout. The **Notes** button in the tab bar is optional and comes from your own layout: see [Optional: a Notes button in the tab bar](#optional-a-notes-button-in-the-tab-bar).*
+
 ## Features
 
 - **Automatic linking.** The panel takes a name from the space (an ID such as `ABC-123`, the worktree folder or the branch) and finds the notes with that name.
@@ -28,6 +30,8 @@ A [Herdr](https://herdr.dev) desktop mod that shows the Markdown notes linked to
 1. Copy `mods/cx-linked-notes/` into `~/.config/herdr-app/mods/`.
 2. Merge the binding in `keys.json` into `~/.config/herdr-app/keys.json`. It binds `cmd-shift-o`; change the key if you use it for something else.
 3. In a space, press `cmd-shift-o`.
+
+To remove the mod, see [Uninstall](#uninstall). Tested with Herdr 0.1.20.
 
 ## Configuration
 
@@ -138,14 +142,34 @@ Names match exactly, so `ABC-12` never shows `ABC-123` notes. `<name>-index.md` 
 - After a crash or a forced quit, an edit made since the last save or draft can be lost.
 - The pane follows the active space. Herdr gives a mod no way to know which space owns its pane.
 
+## Uninstall
+
+1. Delete `~/.config/herdr-app/mods/cx-linked-notes` (or the symlink to it).
+2. Remove the `cmd-shift-o` binding for `cx-linked-notes` from `~/.config/herdr-app/keys.json`, and any layout block that uses the mod.
+3. Optional: delete `~/.config/herdr-app/data/cx-linked-notes/`. It holds the per-project settings and unsaved drafts. Your notes are never touched.
+
+## Troubleshooting
+
+- **"No notes/ folder above this space":** set `vault` in Settings or in the key binding's `props`.
+- **"No task, ticket or branch name in this space":** name the space or its folder after an ID such as `ABC-123`, or switch to a feature branch. See [Note discovery](#note-discovery).
+- **No Edit or Create button:** both are off by default. Turn them on in Settings.
+- **"Not saved: this note changed on disk":** another program wrote the note. Choose **Overwrite** or **Discard edit**.
+- **The Obsidian button shows an error:** Obsidian must be installed, and the notes folder must be inside a vault it knows.
+- **The key does nothing:** another binding may use `cmd-shift-o`, or `keys.json` has a syntax error. Run `herdr-app check` on the mod folder.
+
 ## Development
 
 ```sh
-node --import ./tests/register.mjs --test tests/*.test.mjs   # regression tests (Node 22 or later)
-herdr-app check mods/cx-linked-notes                          # load the mod once in Herdr
+npm test                # regression tests, no dependencies (Node 22 or later)
+npm run typecheck       # type-checks the mod against Herdr's declarations
+herdr-app check mods/cx-linked-notes   # load the mod once in Herdr
 ```
 
 The search tests run the real search script on temporary folders. The panel tests drive the view through mocked Herdr modules (`tests/mocks/`). Herdr's renderer is checked by hand: see "Done when" in [RECIPE.md](RECIPE.md), which is also the technical specification for rebuilding the mod.
+
+`npm run typecheck` runs `scripts/typecheck.sh`. It copies `herdr.d.ts` and `gpui-kit.d.ts` from `$HERDR_APP_HOME` (default `~/.config/herdr-app`) into `mods/cx-linked-notes/`, where git ignores them, then runs `tsc` with `--strict false`. It needs Node, network access for `npx` to fetch TypeScript 5, and an installed Herdr that provides the two files. Some reported errors are known: Herdr's typings declare `theme()` as `Record<string, string>` but color setters want `` `#${string}` ``, and `settings().font_family` is `unknown`.
+
+CI (`.github/workflows/test.yml`) runs `npm test` on Node 22 and 24. It does not type-check, because the `.d.ts` files are not in the repository.
 
 ## Author
 
