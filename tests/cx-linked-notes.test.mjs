@@ -1042,7 +1042,7 @@ test("context: a tick with an unchanged key searches nothing and redraws nothing
   H.props = { vault: ticketVault() };
   twoTerminals("a");
   let searches = 0;
-  H.exec = async (...a) => { searches++; return DEFAULTS.exec(...a); };
+  H.exec = async (...a) => { if (a[0] === "sh") searches++; return DEFAULTS.exec(...a); };
   const view = await mount();
   assert.equal(searches, 1);
   const notified = cx.notified;
@@ -1057,7 +1057,7 @@ test("context: a focus change with an open edit shows the notice and keeps the e
   H.props = { vault: ticketVault() };
   twoTerminals("a");
   let searches = 0;
-  H.exec = async (...a) => { searches++; return DEFAULTS.exec(...a); };
+  H.exec = async (...a) => { if (a[0] === "sh") searches++; return DEFAULTS.exec(...a); };
   const view = await mount();
   await editIndex(view, "mine");
   twoTerminals("b");
