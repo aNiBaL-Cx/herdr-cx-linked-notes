@@ -2,7 +2,9 @@
 
 A [Herdr](https://herdr.dev) desktop mod that shows the Markdown notes linked to your active workspace. Open a space for `ABC-123` or `feature/csv-export`, press `cmd-shift-o`, and the notes about it open in a pane beside your terminals. You can read them, edit them in place, or open them in Obsidian.
 
-![CX Linked Notes](preview.png)
+![CX Linked Notes: switching notes, a live reload from the terminal, the editor, Settings and the Create button](docs/demo.gif)
+
+![A ticket note open in the panel beside a terminal](preview.png)
 
 ## Features
 
@@ -29,6 +31,8 @@ A [Herdr](https://herdr.dev) desktop mod that shows the Markdown notes linked to
 
 ## Configuration
 
+![The Settings form](docs/settings.png)
+
 The easiest way: click **Settings** in the panel's header. It edits whether the panel may create and edit notes, the notes folder, where new notes go, the template, and the new note's file name. **Save** applies them at once; **Cancel** or `Escape` drops your changes. Settings are kept per project, in Herdr's storage for this mod, and override the same `props`. A project is the repository folder above `.worktrees/`, so a repo and all its worktrees share settings; any other space folder is its own project. Worktrees kept outside `<repo>/.worktrees/` count as separate projects.
 
 You can also set them in the key binding's (or layout block's) `props`. Point the panel at your notes folder with `vault`. A leading `~` means your home folder, and a relative path starts from your home folder.
@@ -44,6 +48,8 @@ Without `vault`, the panel uses the nearest folder named `notes` above the space
 The panel only reads notes until you turn on **Create notes** (`allow_create`) and **Edit notes** (`allow_edit`) in **Settings**, or set them to `true` in `props`. They are off because Obsidian may write the same note at the same time. Saves never overwrite a change made elsewhere, but you then have to choose between the two versions.
 
 ## Creating a note
+
+![The empty state with the Create button](docs/create.png)
 
 With `allow_create` on, when the panel finds no notes, it shows a **Create** button under the message. The note gets the first name the panel looked for, opens in the editor (with `allow_edit` on), and is never written over an existing file. Three optional settings control it, in **Settings** or as `props`:
 
@@ -105,6 +111,8 @@ It then lists, from anywhere in the notes folder:
 Names match exactly, so `ABC-12` never shows `ABC-123` notes. `<name>-index.md` or `<name>/index.md` comes first, then the rest of that folder, then notes found elsewhere. Folders named `.git`, `.trash` or `.obsidian` are skipped at any depth. Symlinks inside the notes folder are not followed, so every note shown lives inside it.
 
 ## Editing and saving
+
+![A note in the Markdown editor](docs/editor.png)
 
 - Click a note's tab to show it. **Edit** opens the Markdown editor, and **View** shows the formatted note again.
 - The panel saves when you click **Save**, leave the editor, switch notes or click **View**. The button shows `Save •` while there are unsaved changes and `Saving…` while it writes.

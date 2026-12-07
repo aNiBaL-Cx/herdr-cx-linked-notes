@@ -27,6 +27,8 @@ const MOD = "cx-linked-notes", TITLE = "Linked Notes";
 const ID = /[A-Z][A-Z0-9]+-\d+/;
 const MAIN = new Set(["main", "master", "develop", "HEAD"]);
 const SKIP = new Set([".git", ".trash", ".obsidian"]);
+// A path for people to read: the home folder as ~.
+const tilde = (path) => (path === home() || path.startsWith(`${home()}/`) ? `~${path.slice(home().length)}` : path);
 // Herdr's shipped workspace-chrome mod carries these Lucide icons.
 const icon = (name, size = 13) => svg(`mods/workspace-chrome/${name}.svg`).size(size).flex_none();
 
@@ -177,7 +179,7 @@ export default class LinkedNotes extends View {
     try { found = await findNotes(t); } catch (e) { found = { error: `Search failed: ${errorText(e)}` }; }
     if (gen !== this.gen) return;
     this.title(); // after an await: the pane isn't listed yet while init runs
-    this.message = found.error ?? (found.files.length ? null : `No notes for ${t.names.join(" or ")} in ${found.root}`);
+    this.message = found.error ?? (found.files.length ? null : `No notes for ${t.names.join(" or ")} in ${tilde(found.root)}`);
     this.files = found.files ?? [];
     this.offer = found.error || this.files.length ? null : { root: found.root, name: t.names[0], project: t.project };
     this.warning = found.incomplete ? `Search incomplete: ${found.incomplete}` : null;
@@ -190,7 +192,7 @@ export default class LinkedNotes extends View {
     const offer = this.offer, gen = this.gen, p = config(offer?.project);
     if (!offer || p.allow_create !== true) return;
     const at = newNote(offer.root, offer.name, p);
-    if (!at) { this.message = `Can't create a note there: new_in must be a folder inside ${offer.root}.`; return; }
+    if (!at) { this.message = `Can't create a note there: new_in must be a folder inside ${tilde(offer.root)}.`; return; }
     try {
       let text = `# ${offer.name}\n`;
       if (p.template) {
@@ -391,7 +393,7 @@ export default class LinkedNotes extends View {
       .child(v_flex().id("tn-settings-body").flex_1().min_h(0).overflow_y_scrollbar().p(14).gap(10)
       .child(v_flex().id("tn-settings-project").gap(2)
         .child(h_flex().gap(6).items_center().text_size(13).font_semibold().text_color(t.foreground)
-          .child(icon("git-branch", 14)).child(`Project: ${f.project.replace(home(), "~")}`))
+          .child(icon("git-branch", 14)).child(`Project: ${tilde(f.project)}`))
         .child(div().text_size(12).text_color(t.dim).child("These settings apply to this folder and its worktrees."))
         .when(f.project !== here()?.project, (el) => el.child(div().id("tn-settings-elsewhere").text_size(12).text_color(t.ansi3)
           .child("The shown space is in another project: saving still changes the project above."))))

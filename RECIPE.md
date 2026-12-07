@@ -17,7 +17,7 @@ Top to bottom, in a mod pane opened with `pane.split`:
    - Each chip shows the note's path inside the named folder without `.md` (`ABC-123-plan`, `runs/r1/results`). A note outside the folder shows its file name (`ABC-123 kickoff`).
    - Control characters in names show as `?`.
    - The shown note's chip has `theme().foreground` text on a `theme().border` background; the others are `theme().dim`.
-3. **Message lines**: 12px `theme().dim` text with 14px × 8px padding. They cover search state ("Looking for notes…", "No notes for ABC-123 in /path", "Search incomplete: …"), Obsidian failures and note creation failures.
+3. **Message lines**: 12px `theme().dim` text with 14px × 8px padding. They cover search state ("Looking for notes…", "No notes for ABC-123 in ~/notes", with the home folder shown as `~`; "Search incomplete: …"), Obsidian failures and note creation failures.
    - Under "No notes for …", with `allow_create`, a `Create <path>` button naming the file it will write (`<name>.md`, `<name>/index.md` or `<name>/<name>-index.md`).
 4. **Status line**, for the shown note's state: conflict, failed save, outside change while dirty, recovered draft. It carries `Overwrite` and/or `Discard edit` buttons.
 5. **Body**: the note as Markdown (`TextView.markdown`, selectable), with 14px padding, scrolling, and the YAML frontmatter hidden (LF or CRLF).
