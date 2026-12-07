@@ -10,7 +10,7 @@ A [Herdr](https://herdr.dev) desktop mod that shows the Markdown notes linked to
 
 ## Features
 
-- **Automatic linking.** The panel takes a name from the space (an ID such as `ABC-123`, the worktree folder or the branch) and finds the notes with that name.
+- **Automatic linking.** The panel follows the focused terminal: it takes a name from the terminal's folder, its branch or the space (an ID such as `ABC-123`, the worktree folder or the branch) and finds the notes with that name.
 - **Every related note.** It lists every `.md` in a folder with that name, plus notes named after it elsewhere in the notes folder, as one-click tabs.
 - **Preview and editing.** Notes show as formatted Markdown, and a built-in Markdown editor edits them in place, once you allow it.
 - **Safe saving.** Saves never overwrite changes made elsewhere, and unsaved edits are never dropped.
@@ -45,7 +45,7 @@ You can also set them in the key binding's (or layout block's) `props`. Point th
 "cmd-shift-o": { "command": "pane.split", "args": { "direction": "right", "mod": "cx-linked-notes", "props": { "vault": "~/notes" } } }
 ```
 
-Without `vault`, the panel uses the nearest folder named `notes` above the space's folder. For example, `~/projects/my-project/notes` is found for a space in `~/projects/my-project/.worktrees/ABC-123`. That `notes` folder may be a symlink, so each project can point at its own notes.
+Without `vault`, the panel uses the nearest folder named `notes` above the terminal's folder. For example, `~/projects/my-project/notes` is found for a space in `~/projects/my-project/.worktrees/ABC-123`. That `notes` folder may be a symlink, so each project can point at its own notes.
 
 ### Creating and editing are off by default
 
@@ -101,11 +101,15 @@ Clones never update with Herdr. After a Herdr update, re-clone if you want its t
 
 ## Note discovery
 
-The panel looks for one name from the active space, in this order:
+The panel follows the focused terminal of the active space. When you click into the panel or another mod, it keeps the terminal you used last in that space. With no terminal used yet, it takes a terminal in the current tab, then any tab, then the space's folder.
 
-1. An ID such as `ABC-123` (letters, a dash, digits), taken from the space name, then its folder name, then its branch.
-2. If there is no ID, the worktree folder's name, for a space under a `.worktrees/` folder.
+It looks for one name, in this order:
+
+1. An ID such as `ABC-123` (letters, a dash, digits), taken from the terminal's folder name (or its worktree folder), then its git branch, then the space name.
+2. If there is no ID, the worktree folder's name, for a folder under `.worktrees/`.
 3. If that finds no notes, the last part of the branch (`feature/csv-export` gives `csv-export`). `main`, `master` and `develop` are ignored.
+
+When the terminal's folder gives no name (for example `/tmp`, or a repository on `main`), the panel keeps the last name it had in that space and says so in a dim line.
 
 It then lists, from anywhere in the notes folder:
 
@@ -121,7 +125,8 @@ Names match exactly, so `ABC-12` never shows `ABC-123` notes. `<name>-index.md` 
 - Click a note's tab to show it. **Edit** opens the Markdown editor, and **View** shows the formatted note again.
 - The panel saves when you click **Save**, leave the editor, switch notes or click **View**. The button shows `Save •` while there are unsaved changes and `Saving…` while it writes.
 - When a save fails, your edit stays in the editor, and the panel won't switch notes until you save again or discard the edit.
-- If you switch spaces or close the pane with unsaved edits, the panel keeps them as a draft and tries to save them. If that save fails, the draft comes back the next time the note opens, ready to save or discard.
+- While the editor or Settings is open, or a save conflict is unresolved, the panel stays on the note when you switch spaces or terminals. It shows "New context: …" with a **Switch** button, which saves first. Closing the editor or Settings also switches.
+- If you close the pane with unsaved edits, the panel keeps them as a draft and tries to save them. If that save fails, the draft comes back the next time the note opens, ready to save or discard.
 
 ## External changes and conflicts
 
@@ -135,12 +140,13 @@ Names match exactly, so `ABC-12` never shows `ABC-123` notes. `<name>-index.md` 
 ## Known limitations
 
 - Notes larger than 1 MiB can't be opened: Herdr's file API refuses them, and the panel says so.
-- Spaces on remote machines are not supported.
+- Spaces on remote machines are not supported: the panel says so and shows no local notes.
 - Notes are linked by file and folder name only, not by links, tags or frontmatter.
 - The YAML frontmatter is hidden in the formatted view and shown in the editor.
 - Drafts are stored in Herdr's storage for this mod (`~/.config/herdr-app/data/`), separately for each `props` value. A pane opened with another `vault` setting doesn't see them.
 - After a crash or a forced quit, an edit made since the last save or draft can be lost.
 - The pane follows the active space. Herdr gives a mod no way to know which space owns its pane.
+- After `git switch` in place, the branch Herdr reports can lag for up to about 2 minutes, or until the next `cd`.
 
 ## Uninstall
 
@@ -151,7 +157,7 @@ Names match exactly, so `ABC-12` never shows `ABC-123` notes. `<name>-index.md` 
 ## Troubleshooting
 
 - **"No notes/ folder above this space":** set `vault` in Settings or in the key binding's `props`.
-- **"No task, ticket or branch name in this space":** name the space or its folder after an ID such as `ABC-123`, or switch to a feature branch. See [Note discovery](#note-discovery).
+- **"No task, ticket or branch name in this space":** name the space or the terminal's folder after an ID such as `ABC-123`, or switch to a feature branch. See [Note discovery](#note-discovery).
 - **No Edit or Create button:** both are off by default. Turn them on in Settings.
 - **"Not saved: this note changed on disk":** another program wrote the note. Choose **Overwrite** or **Discard edit**.
 - **The Obsidian button shows an error:** Obsidian must be installed, and the notes folder must be inside a vault it knows.

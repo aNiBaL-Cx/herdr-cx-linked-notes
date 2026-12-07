@@ -1,15 +1,19 @@
 import { View, div, svg } from "gpui-kit";
 import { v_flex, h_flex, TextView, Editor, EditorState, InputState, Input } from "gpui-base";
-import { spaces, panes, run, exec, readTextFile, writeTextFile, watchFolder, theme, settings, props, home, checking } from "herdr";
+import { spaces, panes, run, exec, readTextFile, writeTextFile, watchFolder, theme, settings, props, home, checking, focused } from "herdr";
 
 // CX Linked Notes: the Markdown notes linked to the active space by name, from a notes folder: every .md
 // under a folder named after it, plus notes named after it anywhere else in the folder. Viewed as
 // Markdown, edited in place, optionally opened in Obsidian.
 //
 // Notes folder: props.vault (keys.json: pane.split {mod: "cx-linked-notes", props: {vault: "~/notes"}}),
-// else the nearest notes/ folder above the space folder.
-// Name: an ID such as ABC-123 from the space name, folder or branch; else the worktree folder name,
-// else the branch's last segment (feature/csv-export -> csv-export).
+// else the nearest notes/ folder above the terminal's folder.
+// Context: the focused terminal of the active space, remembered per space while focus is elsewhere
+// (this pane included); else a terminal in the focused tab, then any tab; else the space folder.
+// Name: an ID such as ABC-123 from the terminal's folder, its branch or the space name; else the
+// worktree folder name, else the branch's last segment (feature/csv-export -> csv-export). A folder
+// with no name (/tmp) keeps the space's last names, else the space folder's.
+// Remote spaces are not supported.
 //
 // No notes yet: Create writes <name>.md, <name>/index.md (props.new_as "folder") or <name>/<name>-index.md
 // ("index") in props.new_in
@@ -20,7 +24,8 @@ import { spaces, panes, run, exec, readTextFile, writeTextFile, watchFolder, the
 // same file at the same time.
 //
 // Unsaved edits never vanish: saves are compare-and-swap (writeTextFile's expected text), navigation
-// waits for a clean save, and an edit the panel must drop (space switch, pane close) is kept as a
+// waits for a clean save, a context change waits while an editor, a conflict or the settings form
+// is open (Switch moves on after saving), and an edit the panel must drop (pane close) is kept as a
 // draft in localStorage and offered again when its note reopens.
 
 const MOD = "cx-linked-notes", TITLE = "Linked Notes";
@@ -59,6 +64,10 @@ export const FIELDS = [
 // ponytail: worktrees outside <repo>/.worktrees/ count as their own project; ask git if that matters.
 export const project = (folder) => (folder.includes("/.worktrees/") ? folder.slice(0, folder.indexOf("/.worktrees/")) : folder);
 
+// Where the nearest notes/ is looked up from, for the load key: a folder inside <repo>/.worktrees/<name>
+// counts as that worktree (not the repo: a worktree may hold its own notes/), anything else as itself.
+export const tree = (folder) => folder.match(/^.*?\/\.worktrees\/[^/]+/)?.[0] ?? folder;
+
 // The active space on this machine, its folder (empty: home) and its project.
 function here() {
   const s = spaces().find((s) => s.active);
@@ -74,15 +83,54 @@ export function config(proj) {
   return { ...props(), ...saved };
 }
 
-export function subject() {
-  const h = here();
-  if (!h) return null;
-  const { s, folder } = h, base = folder.split("/").pop();
-  const branch = s.branch && !MAIN.has(s.branch) ? s.branch.split("/").pop() : null;
-  const id = [s.name, base, s.branch].map((x) => x?.match(ID)?.[0]).find(Boolean);
-  const names = [...new Set(id ? [id] : [folder.includes("/.worktrees/") ? base : null, branch].filter(Boolean))];
-  const vault = (config(h.project).vault ?? "").replace(/^~(?=\/|$)/, home());
-  return names.length ? { names, folder, project: h.project, vault, key: JSON.stringify([vault, folder, names]) } : null;
+// Where the active space's context comes from, from Herdr's state only (no host calls). `last` maps a
+// space id to the terminal last focused there, {pane} or a layout block's {cwd, machine}; this updates it.
+// space.branch is never read: it follows focus and is null while a mod pane has it.
+export function resolve({ space, panes, focused }, last) {
+  const tabs = new Set(space.tabs.map((t) => t.id));
+  const terms = panes.filter((p) => p.terminal && p.cwd && tabs.has(p.tab));
+  const f = focused?.space === space.id ? focused : null;
+  if (f?.terminal) {
+    const p = f.pane && terms.find((x) => x.pane === f.pane);
+    if (p) { last.set(space.id, { pane: p.pane }); return { cwd: p.cwd, branch: p.branch ?? null, from: "terminal" }; }
+    if (!f.pane && f.cwd) { // a layout terminal block: no panes() entry, so no branch; `box/t3` is on machine box
+      const block = { cwd: f.cwd, machine: f.terminal.includes("/") ? f.terminal.split("/")[0] : null };
+      last.set(space.id, block);
+      return { ...block, branch: null, from: "terminal" };
+    }
+  }
+  const l = last.get(space.id), kept = l?.pane ? terms.find((p) => p.pane === l.pane) : l;
+  if (kept) return { cwd: kept.cwd, branch: kept.branch ?? null, machine: kept.machine, from: "last terminal" };
+  const seed = terms.find((p) => p.tab === f?.tab) ?? terms[0];
+  if (seed) return { cwd: seed.cwd, branch: seed.branch ?? null, from: "tab terminal" };
+  return { cwd: space.folder, branch: null, from: "space" };
+}
+
+// An ID from the folder (or its worktree), the branch or the space name; else the worktree folder,
+// then the branch's last segment.
+export function names(folder, branch, spaceName) {
+  const base = folder.split("/").pop(), worktree = folder.split("/.worktrees/")[1]?.split("/")[0];
+  const id = [base, worktree, branch, spaceName].map((x) => x?.match(ID)?.[0]).find(Boolean);
+  return id ? [id] : [...new Set([worktree, branch && !MAIN.has(branch) ? branch.split("/").pop() : null].filter(Boolean))];
+}
+
+// What the panel shows for the active space. `last` and `memo` (space id -> last {names, folder})
+// belong to one panel. The key leaves the folder out unless the notes/ folder depends on it, so a
+// cd that keeps the names, or focus moving to this pane, never reloads.
+export function subject(last = new Map(), memo = new Map()) {
+  const s = spaces().find((s) => s.active);
+  if (!s) return null;
+  const c = resolve({ space: s, panes: panes(), focused: focused() }, last), machine = c.machine || s.machine;
+  if (machine) return { remote: machine, key: JSON.stringify(["remote", machine]) };
+  const proj = project(s.folder || home()), vault = (config(proj).vault ?? "").replace(/^~(?=\/|$)/, home());
+  let folder = c.cwd || home(), found = names(folder, c.branch, s.name), hint = null;
+  if (found.length) memo.set(s.id, { names: found, folder });
+  else {
+    ({ names: found, folder } = memo.get(s.id) ?? { names: names(s.folder || home(), null, s.name), folder: s.folder || home() });
+    if (!found.length) return null;
+    hint = `Showing notes for ${found.join(" or ")}: the terminal's folder has no task name.`;
+  }
+  return { names: found, folder, project: proj, vault, hint, key: JSON.stringify([vault, vault ? "" : tree(folder), found]) };
 }
 
 // A path find printed: inside the vault, a .md, no empty, dot or skipped segment.
@@ -157,25 +205,50 @@ export default class LinkedNotes extends View {
   // Never use an event cx after an await: async work runs in cx.spawn, whose cx may cross awaits.
   // `gen` counts space loads and `op` counts shown documents; a result applies only if its count is current.
   init(_props, cx) {
-    this.gen = 0; this.op = 0; this.files = []; this.doc = null; this.key = subject()?.key ?? null;
-    cx.spawn((cx) => this.load(cx));
+    this.gen = 0; this.op = 0; this.files = []; this.doc = null; this.last = new Map(); this.memo = new Map();
+    // During init the terminal this pane was split from still has focus: resolving now remembers it.
+    const t = this.current();
+    this.key = this.seen = t?.key ?? null;
+    cx.spawn((cx) => this.load(cx, t));
+    // AGENTS.md says a focus change re-renders mods. With scripted focus changes on Herdr 0.1.20 the panel stayed
+    // stale, possibly only because the window was in the background. Each second, compare the context key from cheap host reads; on a change, render handles it
+    // (load, or the Switch notice while busy). No search per tick.
+    if (!checking()) this.poll = cx.timer.every(1000, (cx) => {
+      const key = this.current()?.key ?? null;
+      if (key !== this.seen) { this.seen = key; cx.notify(); }
+    });
   }
 
-  async close() { await this.leave(); }
+  current() { return subject(this.last, this.memo); }
+
+  // An open editor (even clean), a conflict or the settings form: a context change waits.
+  busy() { return Boolean(this.doc?.editor || this.doc?.conflict || this.form); }
+
+  // Switch: save the edit, then load the new context. The settings form stays open.
+  async switch(cx) {
+    if (!(await this.settle(cx))) return;
+    const t = this.current();
+    this.key = t?.key ?? null;
+    await this.load(cx, t);
+  }
+
+  async close() { this.poll?.cancel(); await this.leave(); }
 
   // Names this mod's unnamed panes, so the header reads "Linked Notes" rather than the mod ID.
   title() {
     for (const p of panes()) if (p.mod === MOD && !p.name) run("pane.rename", { pane: p.pane, name: TITLE });
   }
 
-  async load(cx) {
+  // `t`: the subject whose key render compared, so the load and the key agree.
+  async load(cx, t = this.current()) {
     if (checking()) return; // `herdr-app check` runs init and render for real: start nothing (exec, reads, watches, renames)
-    const gen = ++this.gen, t = subject();
+    const gen = ++this.gen;
     this.leave();
     this.files = []; this.warning = null; this.offer = null;
-    this.message = t ? "Looking for notes…" : "No task, ticket or branch name in this space.";
+    this.message = t?.remote ? `Notes for remote spaces are not supported (this space is on ${t.remote}).`
+      : t ? "Looking for notes…" : "No task, ticket or branch name in this space.";
     cx.notify();
-    if (!t) return;
+    if (!t?.names) return;
     let found;
     try { found = await findNotes(t); } catch (e) { found = { error: `Search failed: ${errorText(e)}` }; }
     if (gen !== this.gen) return;
@@ -214,7 +287,7 @@ export default class LinkedNotes extends View {
     if (this.doc?.path === at.path && !this.doc.editor && p.allow_edit === true) this.edit(this.doc);
   }
 
-  // Drops the shown document without asking (space switch, pane close). An unsaved edit is kept as a
+  // Drops the shown document without asking (a load while not busy, pane close). An unsaved edit is kept as a
   // draft first, then saved in the background; the draft goes once that save lands.
   leave() {
     const doc = this.doc;
@@ -433,11 +506,14 @@ export default class LinkedNotes extends View {
   }
 
   render(cx) {
-    const key = subject()?.key ?? null;
+    const next = this.current(), key = next?.key ?? null;
     // Host calls (exec, file reads) don't run inside render, and a spawned body starts there: defer the load.
-    if (key !== this.key) { this.key = key; cx.timer.after(0, (cx) => { cx.spawn((cx) => this.load(cx)); }); }
+    // While busy the context waits: the notice below offers Switch, and closing the editor or form switches.
+    if (key !== this.key && !this.busy()) { this.key = key; cx.timer.after(0, (cx) => { cx.spawn((cx) => this.load(cx, next)); }); }
     const t = theme(), doc = this.doc, editing = Boolean(doc?.editor), status = this.status(doc), p = config(here()?.project);
-    const notes = [this.message, this.warning].filter(Boolean);
+    const notes = [this.message, this.warning, key === this.key && next?.hint].filter(Boolean);
+    const waiting = key !== this.key && `New context: ${next?.names?.join(" or ") ?? (next?.remote ? `a space on ${next.remote}` : "no task name")}` +
+      (doc?.conflict ? ". Overwrite or discard your edit to switch." : "");
     return v_flex().id(MOD).size_full().min_h(0).overflow_hidden().text_color(t.foreground).text_size(13)
       .child(h_flex().h(36).flex_none().px(10).gap(4).items_center().border_b(1).border_color(t.border)
         .child(icon("file-text", 14))
@@ -447,6 +523,9 @@ export default class LinkedNotes extends View {
           .when(editing, (el) => el.child(this.button("tn-save", doc.saving ? "Saving…" : this.dirty(doc) ? "Save •" : "Save", t, (cx) => this.save(doc, cx), "check")))
           .child(this.button("tn-obsidian", "Obsidian ↗", t, () => this.obsidian())))
         .child(this.button("tn-settings-open", this.form ? "Close settings" : "Settings", t, () => (this.form ? this.closeSettings(false) : this.openSettings()), this.form ? "x" : "settings")))
+      .when(Boolean(waiting), (el) => el.child(h_flex().px(14).py(8).gap(4).items_center().border_b(1).border_color(t.border)
+        .child(div().id("tn-next").flex_1().min_w(0).text_size(12).text_color(t.ansi3).child(waiting))
+        .when(!doc?.conflict, (el) => el.child(this.button("tn-switch", "Switch", t, (cx) => this.switch(cx), "chevron-right")))))
       .when(Boolean(this.form), (el) => el.child(this.settings(t)))
       .when(this.files.length > 1 && !this.form, (el) => el.child(h_flex().flex_none().flex_wrap().gap(4).px(10).py(6).border_b(1).border_color(t.border)
         .children(this.files.map((f, i) => div().id(`tn-file-${i}`).px(8).py(2).rounded(6).cursor_pointer().text_size(12)
