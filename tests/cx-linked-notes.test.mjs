@@ -488,7 +488,8 @@ test("settings: saved from the panel, they override props and reload the panel",
   const first = makeVault({}), second = makeVault({ "Templates/t.md": "# {{title}} from t\n" });
   H.props = { vault: first }; H.spaces = [space("ABC-7")];
   const view = await mount();
-  assert.match(view.message, new RegExp(`No notes for ABC-7 in ${first}`));
+  const shown = first.startsWith(`${H.home}/`) ? `~${first.slice(H.home.length)}` : first; // Linux: tmpdir() is the mock home
+  assert.equal(view.message, `No notes for ABC-7 in ${shown}`);
   await click(view, "tn-settings-open");
   const fields = Object.fromEntries(Object.entries(view.form.inputs));
   assert.equal(fields.vault.value(), first, "form starts from props");
@@ -499,7 +500,7 @@ test("settings: saved from the panel, they override props and reload the panel",
   await click(view, "tn-settings-save");
   assert.equal(view.form, null);
   assert.ok(Object.values(fields).every((i) => i.released), "inputs released");
-  await until(() => view.message?.includes(second), "reload with the new folder");
+  await until(() => view.message?.endsWith(second.slice(H.home.length)), "reload with the new folder");
   assert.equal(label(view, "tn-create"), "Create ABC-7/index.md");
   await click(view, "tn-create");
   assert.equal(readFileSync(join(second, "Tickets/ABC-7/index.md"), "utf8"), "# ABC-7 from t\n");
