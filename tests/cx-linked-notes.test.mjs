@@ -897,3 +897,20 @@ test("context: a focus change with an open edit shows the notice and keeps the e
   await click(view, "tn-switch");
   await until(() => view.doc?.path.endsWith("DEF-2-index.md"), "Switch loads DEF-2");
 });
+
+test("context: without a vault, the repo and a worktree nested in it are different notes/ lookups", async () => {
+  const r = makeVault({ "notes/SQ-1.md": "# repo\n", ".worktrees/x/notes/SQ-1.md": "# worktree\n", ".worktrees/x/src/a": "" }, "r");
+  H.props = {};
+  terminal("SQ-1", r, null);
+  const view = await mount();
+  assert.equal(view.doc?.path, join(r, "notes/SQ-1.md"));
+  terminal("SQ-1", join(r, ".worktrees/x"), null);
+  render(view);
+  await until(() => view.doc?.path === join(r, ".worktrees/x/notes/SQ-1.md"), "root -> nested worktree reloads");
+  terminal("SQ-1", join(r, ".worktrees/x/src"), null);
+  const key = view.key;
+  assert.equal(view.current().key, key, "a cd inside the worktree keeps the key");
+  terminal("SQ-1", r, null);
+  render(view);
+  await until(() => view.doc?.path === join(r, "notes/SQ-1.md"), "nested worktree -> root reloads");
+});
