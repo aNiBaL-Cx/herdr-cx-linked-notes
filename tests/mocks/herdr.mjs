@@ -69,7 +69,8 @@ export const setShared = (k, v) => { H.shared.set(k, structuredClone(v ?? null))
 const stores = new Map();
 const store = () => { const k = JSON.stringify(H.props ?? null); if (!stores.has(k)) stores.set(k, new Map()); return stores.get(k); };
 globalThis.localStorage = {
-  getItem: (k) => (store().has(k) ? store().get(k) : null),
+  // Herdr 0.1.20 returns undefined for a missing key (gpui-kit.d.ts declares string | null): test the real one.
+  getItem: (k) => (store().has(k) ? store().get(k) : undefined),
   setItem: (k, v) => store().set(k, String(v)),
   removeItem: (k) => store().delete(k),
   clear: () => store().clear(),

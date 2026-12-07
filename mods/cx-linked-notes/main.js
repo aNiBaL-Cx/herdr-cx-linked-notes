@@ -66,16 +66,20 @@ export const FIELDS = [
 // the legacy localStorage settings (`settings:<project>`).
 export const project = (folder) => (folder.includes("/.worktrees/") ? folder.slice(0, folder.indexOf("/.worktrees/")) : folder);
 
-// The project a local folder belongs to: its git repository's common dir (minus /.git unless bare), so
-// every worktree of a repo shares it wherever it lives; outside git, the folder as given. Git prints
-// physical paths. About 10 ms: resolve it in load and cache it, never in render.
+// The project a local folder belongs to, {id} or {error}: its git repository's common dir (minus /.git
+// unless bare), so every worktree of a repo shares it wherever it lives; a folder git confirms is in no
+// repository ("not a git repository") is its own project. Accepted only on exit 0 with one absolute path:
+// git < 2.31 echoes the unknown --path-format flag. Any other failure is {error}: not cached, no migration.
+// LC_ALL=C keeps git's message in English. Git prints physical paths. About 10 ms: resolve it in load and
+// cache it, never in render.
 export async function identity(folder) {
-  try {
-    const r = await exec("git", ["-C", folder, "rev-parse", "--path-format=absolute", "--git-common-dir"], { cwd: home() });
-    const common = r.code ? "" : r.stdout.trim();
-    if (common) return common.endsWith("/.git") ? common.slice(0, -5) : common;
-  } catch {}
-  return folder;
+  let r;
+  try { r = await exec("env", ["LC_ALL=C", "git", "-C", folder, "rev-parse", "--path-format=absolute", "--git-common-dir"], { cwd: home() }); }
+  catch (e) { return { error: errorText(e) }; }
+  const out = r.stdout.trim();
+  if (r.code === 0 && out.startsWith("/") && !out.includes("\n")) return { id: out.endsWith("/.git") ? out.slice(0, -5) : out };
+  if (r.code !== 0 && r.stderr.includes("not a git repository")) return { id: folder };
+  return { error: r.stderr.trim().split("\n")[0] || (r.code ? `git exit ${r.code}` : `unexpected git output: ${out.split("\n")[0]}`) };
 }
 
 // The shared-state key of a project's settings, {settings, legacy}: `legacy` is the raw localStorage
@@ -103,15 +107,20 @@ function here() {
 // Read on every render, never cached on the copy: Herdr renders a copy again when focus, spaces or panes
 // change, so a panel picks up another panel's save when it regains focus or its project changes (the
 // load key holds the vault, so a changed vault reloads). A live probe showed setShared does not visibly
-// re-render other copies, so a copy nobody touches shows the old settings until its next render. That is
-// accepted rather than polled (Herdr's docs: don't poll shared state); the form re-reads on open and save.
+// re-render other copies; the 1 s context check (init) catches a changed vault, and other fields show at
+// the next render. The form re-reads on open and save.
 export function config(id) {
-  return { ...props(), ...(id ? stored(id)?.settings : null) };
+  return { ...strings(props()), ...strings(id ? stored(id)?.settings : null) };
 }
 
+// Drops a text field (vault, new_in, template) whose value is not a string, so a hand-edited shared.json or
+// props value can't break render; the props value, if any, then applies.
+const strings = (o) => Object.fromEntries(Object.entries(o && typeof o === "object" ? o : {})
+  .filter(([k, v]) => typeof v === "string" || !FIELDS.some(([f]) => f === k)));
+
 // A settings value for people to read, for the stale-form notice.
-const describe = (s = {}) => [...FIELDS.map(([k, label]) => `${label} ${s[k] ? tilde(s[k]) : "(default)"}`),
-  `create as ${s.new_as ?? "note"}`, `create ${s.allow_create === true ? "on" : "off"}`, `edit ${s.allow_edit === true ? "on" : "off"}`].join(", ");
+const describe = (raw) => ((s) => [...FIELDS.map(([k, label]) => `${label} ${s[k] ? tilde(s[k]) : "(default)"}`),
+  `create as ${s.new_as ?? "note"}`, `create ${s.allow_create === true ? "on" : "off"}`, `edit ${s.allow_edit === true ? "on" : "off"}`].join(", "))(strings(raw));
 
 // Where the active space's context comes from, from Herdr's state only (no host calls). `last` maps a
 // space id to the terminal last focused there, {pane} or a layout block's {cwd, machine}; this updates it.
@@ -257,11 +266,15 @@ export default class LinkedNotes extends View {
 
   // A space folder's project, cached per folder on this copy; the first time, this store's legacy
   // settings for it are adopted.
+  // Null when git can't tell (this.idError says why): nothing cached, no migration, no marker; retried
+  // on the next load or settings open.
   async identify(folder) {
     if (!this.ids.has(folder)) {
-      const id = await identity(folder);
-      this.ids.set(folder, id);
-      this.adopt(id, project(folder));
+      const r = await identity(folder);
+      if (!r.id) { this.idError = r.error; return null; }
+      if (this.ids.has(folder)) return this.ids.get(folder);
+      this.ids.set(folder, r.id);
+      this.adopt(r.id, project(folder));
     }
     return this.ids.get(folder);
   }
@@ -272,9 +285,9 @@ export default class LinkedNotes extends View {
   // written or removed. No await: no other copy runs between the read and the write.
   adopt(id, legacy) {
     const mark = `migrated:${legacy}`;
-    if (localStorage.getItem(mark) !== null) return;
+    if (localStorage.getItem(mark) != null) return; // Herdr 0.1.20 returns undefined, not null, for a missing key
     const raw = localStorage.getItem(`settings:${legacy}`), old = parse(raw), cur = stored(id);
-    let outcome = raw === null ? "none" : "unreadable";
+    let outcome = raw == null ? "none" : "unreadable";
     if (old && !cur) { setShared(settingsKey(id), { settings: old, legacy: raw }); outcome = "imported"; }
     else if (old && (raw === cur.legacy || same(old, cur.settings))) outcome = "same";
     else if (old) {
@@ -307,13 +320,15 @@ export default class LinkedNotes extends View {
     if (checking()) return; // `herdr-app check` runs init and render for real: start nothing (exec, reads, watches, renames)
     const gen = ++this.gen;
     // The project (so the settings, so the vault) first; the key render compared changes with it.
+    let unresolved = null;
     while (t?.project === null) {
-      await this.identify(t.space);
+      const id = await this.identify(t.space);
       if (gen !== this.gen) return;
+      if (!id) { unresolved = `Saved settings not applied: git could not tell this space's project (${this.idError}).`; break; }
       t = this.current(); this.key = t?.key ?? null;
     }
     this.leave();
-    this.files = []; this.warning = null; this.offer = null; this.failed = false;
+    this.files = []; this.warning = null; this.offer = null; this.failed = false; this.unresolved = unresolved;
     this.message = t?.remote ? `Notes for remote spaces are not supported (this space is on ${t.remote}).`
       : t ? "Looking for notes…" : "No task, ticket or branch name in this space.";
     cx.notify();
@@ -511,6 +526,7 @@ export default class LinkedNotes extends View {
     const h = here();
     if (!h) { this.failed = false; this.message = "Settings need a space on this computer."; return; }
     const id = await this.identify(h.folder);
+    if (!id) { this.failed = true; this.message = `Settings need this space's project, and git could not tell it: ${this.idError}`; return; }
     if (this.form) return;
     const cur = stored(id), old = parse(localStorage.getItem(`settings:${project(h.folder)}`));
     this.notice = null;
@@ -525,7 +541,7 @@ export default class LinkedNotes extends View {
     const f = this.form;
     f.as = c.new_as in SHAPES ? c.new_as : "note";
     f.allow = { allow_create: c.allow_create === true, allow_edit: c.allow_edit === true };
-    for (const [k] of FIELDS) f.inputs[k].set_value(c[k] ?? "");
+    for (const [k] of FIELDS) f.inputs[k].set_value(typeof c[k] === "string" ? c[k] : "");
   }
 
   // Stale form: take the other panel's settings into the form.
@@ -567,7 +583,7 @@ export default class LinkedNotes extends View {
         .child(div().text_size(12).text_color(t.dim).child("These settings apply to every Notes panel in this repository and its worktrees (or this folder, outside git)."))
         .when(Boolean(f.old), (el) => el.child(h_flex().child(this.button("tn-settings-old", "Use this panel's old settings", t, () => this.fillForm({ ...props(), ...f.old }),
           "clock", "Fill the form with the settings this panel had before settings were shared; Save keeps them"))))
-        .when(f.project !== this.projectId(), (el) => el.child(div().id("tn-settings-elsewhere").text_size(12).text_color(t.blocked)
+        .when(Boolean(this.projectId()) && f.project !== this.projectId(), (el) => el.child(div().id("tn-settings-elsewhere").text_size(12).text_color(t.blocked)
           .child("The shown space is in another project: saving still changes the project above."))))
       .child(v_flex().gap(4).child(heading("circle-check", "Allow"))
         .child(div().text_size(12).text_color(t.dim).child("Off by default: Obsidian may write the same note at the same time."))
@@ -625,7 +641,13 @@ export default class LinkedNotes extends View {
     // While busy the context waits: the notice below offers Switch, and closing the editor or form switches.
     if (key !== this.key && !this.busy()) { this.key = key; cx.timer.after(0, (cx) => { cx.spawn((cx) => this.load(cx, next)); }); }
     const t = theme(), doc = this.doc, editing = Boolean(doc?.editor), status = this.status(doc), p = config(this.projectId());
-    const notes = [[this.message, this.failed ? "error" : "info"], [this.warning, "warning"], [this.notice, "warning"], [key === this.key && next?.hint, "info"]].filter(([m]) => m);
+    // The open form compares projects: resolve a space folder seen only while the form waited.
+    const folder = here()?.folder;
+    if (this.form && folder && !this.ids.has(folder) && this.pending !== folder) {
+      this.pending = folder;
+      cx.timer.after(0, (cx) => { cx.spawn(async (cx) => { if (await this.identify(folder)) this.pending = null; cx.notify(); }); });
+    }
+    const notes = [[this.message, this.failed ? "error" : "info"], [this.warning, "warning"], [this.unresolved, "warning"], [this.notice, "warning"], [key === this.key && next?.hint, "info"]].filter(([m]) => m);
     // Header actions go icon-only below 360 px (on_size_change reports window px: divide by zoom).
     const narrow = this.width > 0 && this.width < 360;
     const head = (id, label, onClick, glyph, tip) => this.button(id, narrow ? null : label, t, onClick, glyph, tip);
