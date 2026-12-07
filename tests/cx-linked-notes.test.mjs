@@ -12,7 +12,7 @@ import { join, dirname } from "node:path";
 import { H, reset } from "herdr";
 import { UI } from "gpui-kit";
 import { editors, TextView } from "gpui-base";
-import LinkedNotes, { findNotes, match, subject, frontmatter } from "../mods/cx-linked-notes/main.js";
+import LinkedNotes, { findNotes, match, subject, resolve, frontmatter } from "../mods/cx-linked-notes/main.js";
 
 const DEFAULTS = { exec: H.exec, read: H.read, write: H.write };
 
@@ -37,7 +37,13 @@ function makeVault(files, name = "vault") {
   return root;
 }
 
-const space = (name, extra = {}) => ({ name, folder: `/work/${name}`, branch: null, machine: null, active: true, tabs: [], ...extra });
+const space = (name, extra = {}) => ({ id: name, name, folder: `/work/${name}`, branch: null, machine: null, active: true, tabs: [], ...extra });
+
+// Real Herdr snapshots (tests/fixtures/context, home is /home/demo); `step` picks a step, `at` atInit/atFirstRender/now.
+const fixture = (n) => JSON.parse(readFileSync(new URL(`./fixtures/context/${n}`, import.meta.url), "utf8")).steps;
+const snap = (s) => ({ space: { ...s.space, active: true, tabs: s.space.tabs.map((id) => ({ id })) }, panes: s.panes, focused: s.focused });
+// Puts a snapshot into the mocked Herdr state.
+function use(s) { const { space: sp, panes, focused } = snap(s); H.spaces = [sp]; H.panes = panes; H.focused = focused; }
 
 function deferred() {
   let resolve, reject;
@@ -103,8 +109,9 @@ async function editIndex(view, text) {
 
 // --- 1-9: data integrity and async ------------------------------------------------------------
 
-test("1. switching spaces keeps a dirty edit as a draft and recovers it", async () => {
-  const root = ticketVault();
+// N1 (D2): a space switch no longer drops a dirty edit into a draft; the edit stays open with a Switch notice.
+test("1. switching spaces keeps a dirty edit open; Switch saves it, and a failed save keeps it", async () => {
+  const root = ticketVault(), file = join(root, "Tickets/ABC-1/ABC-1-index.md");
   H.props = { vault: root };
   H.spaces = [space("ABC-1")];
   const view = await mount();
@@ -112,16 +119,22 @@ test("1. switching spaces keeps a dirty edit as a draft and recovers it", async 
   H.write = async () => { throw new Error("disk full"); };
   H.spaces = [space("DEF-2")];
   render(view);
-  await until(() => view.doc?.path.endsWith("DEF-2-index.md"), "DEF-2 shown");
+  await settle();
+  assert.ok(view.doc.path.endsWith("ABC-1-index.md"), "no reload while editing");
+  assert.equal(editor(view)?.value(), "mine");
+  assert.equal(label(view, "tn-next"), "New context: DEF-2");
+  await click(view, "tn-switch");
+  assert.ok(view.doc.path.endsWith("ABC-1-index.md"), "a failed save does not switch");
+  assert.equal(editor(view)?.value(), "mine");
   H.write = DEFAULTS.write;
   H.spaces = [space("ABC-1")];
-  render(view);
-  await until(() => view.doc?.path.endsWith("ABC-1-index.md"), "ABC-1 shown");
-  assert.equal(editor(view)?.value(), "mine");
-  assert.ok(view.doc.recovered);
-  await click(view, "tn-save");
-  assert.equal(readFileSync(join(root, "Tickets/ABC-1/ABC-1-index.md"), "utf8"), "mine");
-  assert.equal(localStorage.getItem(`draft:${view.doc.path}`), null);
+  UI.labels.delete("tn-next"); render(view);
+  assert.ok(!UI.labels.has("tn-next"), "back in ABC-1: no notice");
+  H.spaces = [space("DEF-2")];
+  await click(view, "tn-switch");
+  await until(() => view.doc?.path.endsWith("DEF-2-index.md"), "DEF-2 shown");
+  assert.equal(readFileSync(file, "utf8"), "mine");
+  assert.equal(localStorage.getItem(`draft:${file}`), null);
 });
 
 test("2. View after a save conflict keeps the edit", async () => {
@@ -167,7 +180,8 @@ test("4. an older note read cannot replace a newer selection", async () => {
   assert.equal(view.doc.base, "# qa\n");
 });
 
-test("5. a save that lands after a space switch cannot touch the new document", async () => {
+// N1 (D2): the switch now waits for Switch, which waits for the save in flight before loading.
+test("5. Switch waits for a save in flight; the late save cannot touch the new document", async () => {
   const root = ticketVault();
   H.props = { vault: root }; H.spaces = [space("ABC-1")];
   const view = await mount();
@@ -177,9 +191,10 @@ test("5. a save that lands after a space switch cannot touch the new document", 
   editor(view).emit("blur", cx);
   await settle();
   H.spaces = [space("DEF-2")];
-  render(view);
-  await until(() => view.doc?.path.endsWith("DEF-2-index.md"), "DEF-2 shown");
+  await click(view, "tn-switch");
+  assert.ok(view.doc.path.endsWith("ABC-1-index.md"), "still saving");
   held.resolve();
+  await until(() => view.doc?.path.endsWith("DEF-2-index.md"), "DEF-2 shown");
   await settle();
   assert.equal(view.doc.base, "# DEF-2 index\n");
   assert.equal(view.doc.conflict, null);
@@ -364,17 +379,28 @@ test("search: an unreadable folder reports an incomplete search and keeps the re
   } finally { chmodSync(join(root, "locked"), 0o755); }
 });
 
-test("name: ID from space name, folder or branch; worktree then branch fallback", () => {
-  H.spaces = [space("work", { folder: "/r/.worktrees/x", branch: "feat/ABC-9-thing" })];
+// One terminal pane, focused, in `cwd` on `branch`, in a space named `name`.
+function terminal(name, cwd, branch, extra = {}) {
+  H.spaces = [space(name, { tabs: [{ id: "tb" }], ...extra })];
+  H.panes = [{ pane: "p", terminal: "t1", tab: "tb", cwd, branch }];
+  H.focused = { space: name, tab: "tb", pane: "p", terminal: "t1", cwd };
+}
+
+test("name: an ID from the terminal's folder, its branch, then the space name; then worktree folder, branch segment", () => {
+  terminal("work", "/r/.worktrees/x", "feat/ABC-9-thing");
   assert.deepEqual(subject().names, ["ABC-9"]);
-  H.spaces = [space("work", { folder: "/r/.worktrees/csv-export", branch: "feat/csv" })];
-  assert.deepEqual(subject().names, ["csv-export", "csv"]);
-  H.spaces = [space("work", { folder: "/r/app", branch: "main" })];
+  terminal("work", "/r/.worktrees/csv-export/src", "feat/csv");
+  assert.deepEqual(subject().names, ["csv-export", "csv"], "a subfolder keeps the worktree name");
+  terminal("SQ-1", "/r/.worktrees/DEF-2", "feat/GHI-3");
+  assert.deepEqual(subject().names, ["DEF-2"], "the terminal's ID beats the space's");
+  terminal("SQ-1", "/r/.worktrees/fix-login", "fix-login");
+  assert.deepEqual(subject().names, ["SQ-1"], "the space's ID beats the terminal's plain names");
+  terminal("work", "/r/app", "main");
   assert.equal(subject(), null);
-  H.spaces = [space("work", { folder: "/r/app", branch: "feat/thing", machine: "remote" })];
-  assert.equal(subject(), null);
+  terminal("work", "/r/app", null, { branch: "feat/ABC-9" });
+  assert.equal(subject(), null, "space.branch is never read");
   H.home = "/home/me"; H.props = { vault: "~/Notes" };
-  H.spaces = [space("ABC-1")];
+  H.panes = []; H.focused = null; H.spaces = [space("ABC-1")];
   assert.equal(subject().vault, "/home/me/Notes");
 });
 
@@ -618,4 +644,126 @@ test("herdr-app check: mounting starts no exec, file read, watch or rename", asy
   assert.deepEqual(calls, []);
   assert.equal(H.watches.length, 0);
   assert.deepEqual(H.runs, []);
+});
+
+// --- context (N1): which terminal, which names, and when the panel waits ------------------------------
+
+const where = (r) => [r.from, r.cwd.split("/").pop(), r.branch];
+
+test("context: the split seed survives focus moving to the new Notes pane (fixture 1)", () => {
+  const [s] = fixture("1-split-mod-pane.json"), last = new Map();
+  assert.deepEqual(where(resolve(snap(s.atInit), last)), ["terminal", "shop-web", "feat/discount-codes"]);
+  assert.deepEqual(where(resolve(snap(s.atFirstRender), last)), ["last terminal", "shop-web", "feat/discount-codes"]);
+});
+
+test("context: a mod pane focused with nothing remembered uses the tab's terminal, not the space (fixture 4)", () => {
+  const [s] = fixture("4-mod-pane-focused.json");
+  assert.deepEqual(where(resolve(snap(s.now), new Map())), ["tab terminal", "shop-web", "feat/discount-codes"]);
+});
+
+test("context: the remembered terminal is read live, and a closed one falls back to the tab (fixtures 2, 5)", () => {
+  const last = new Map(), two = fixture("2-two-terminals-focus.json"), five = fixture("5-close-terminal.json");
+  assert.deepEqual(where(resolve(snap(two[2].now), last)), ["terminal", "branch-lab", "two"]);
+  assert.deepEqual(where(resolve(snap(five[0].now), last)), ["last terminal", "branch-lab", "two"]);
+  assert.deepEqual(where(resolve(snap(five[1].now), last)), ["tab terminal", "shop-web", "feat/discount-codes"]);
+});
+
+test("context: coming back to a space with the mod focused restores its terminal (fixture 6)", () => {
+  const steps = fixture("6-space-switch.json"), last = new Map();
+  resolve(snap(steps[1].now), last);
+  assert.deepEqual(where(resolve(snap(steps[0].now), last)), ["terminal", "shop-api", "feat/discount-codes"]);
+  assert.deepEqual(where(resolve(snap(steps[2].now), last)), ["last terminal", "shop-web", "feat/discount-codes"]);
+});
+
+test("context: a layout block has no branch; a block on another machine is remote", () => {
+  const space = { id: "s", folder: "/w", tabs: [] };
+  const r = resolve({ space, panes: [], focused: { space: "s", tab: "t", pane: null, terminal: "box/t3", cwd: "/srv/x" } }, new Map());
+  assert.deepEqual([r.cwd, r.branch, r.machine], ["/srv/x", null, "box"]);
+});
+
+test("context: a folder with no name (/tmp) keeps the space's last names; a cd with the same names keeps the key", () => {
+  const steps = fixture("3-cd-live.json"), last = new Map(), memo = new Map();
+  H.props = { vault: "/v" };
+  use(steps[0].now);
+  const before = subject(last, memo);
+  assert.deepEqual([before.names, before.hint], [["discount-codes"], null]);
+  use(steps[2].now);
+  assert.equal(H.focused.cwd, "/private/tmp");
+  const after = subject(last, memo);
+  assert.deepEqual(after.names, ["discount-codes"]);
+  assert.match(after.hint, /^Showing notes for discount-codes: the terminal's folder has no task name\.$/);
+  assert.equal(after.key, before.key);
+  assert.equal(subject(new Map(), new Map()), null, "nothing remembered and no name in the space: no subject");
+
+  terminal("work", "/r/.worktrees/csv-export", null);
+  const root = subject().key;
+  terminal("work", "/r/.worktrees/csv-export/src", null);
+  assert.equal(subject().key, root, "vault set: a subfolder keeps the key");
+  H.props = {};
+  terminal("ABC-1", "/r/app", null);
+  const nearest = subject().key;
+  terminal("ABC-1", "/r/app/src", null);
+  assert.notEqual(subject().key, nearest, "no vault: the nearest notes/ depends on the folder");
+});
+
+test("context: a remote space says so and searches nothing", async () => {
+  H.props = { vault: ticketVault() }; H.spaces = [space("ABC-1", { machine: "box" })];
+  const calls = [];
+  H.exec = async (...a) => { calls.push(a); return DEFAULTS.exec(...a); };
+  H.read = async (...a) => { calls.push(a); return DEFAULTS.read(...a); };
+  const view = await mount();
+  assert.equal(view.message, "Notes for remote spaces are not supported (this space is on box).");
+  assert.deepEqual(calls, []);
+  assert.equal(view.doc, null);
+});
+
+test("context: focusing the Notes pane itself keeps the open editor and reloads nothing (fixture 1)", async () => {
+  const [s] = fixture("1-split-mod-pane.json");
+  H.props = { vault: makeVault({ "discount-codes/index.md": "# dc\n" }) };
+  let searches = 0;
+  H.exec = async (...a) => { searches++; return DEFAULTS.exec(...a); };
+  use(s.atInit);
+  const view = new LinkedNotes();
+  view.init({}, cx);
+  use(s.atFirstRender); // the split moved focus to the new pane: no terminal, space.branch null
+  render(view);
+  await until(() => view.doc, "note shown");
+  await editIndex(view, "mine");
+  use(s.now);
+  render(view); await settle(); render(view);
+  assert.equal(editor(view)?.value(), "mine");
+  assert.equal(searches, 1);
+  assert.ok(!UI.labels.has("tn-next"), "no new-context notice");
+  assert.equal(view.message, null);
+});
+
+test("context: an open settings form waits; closing it switches", async () => {
+  H.props = { vault: ticketVault() }; H.spaces = [space("ABC-1")];
+  const view = await mount();
+  await click(view, "tn-settings-open");
+  H.spaces = [space("DEF-2")];
+  render(view); await settle();
+  assert.ok(view.form, "form kept");
+  assert.ok(view.doc.path.endsWith("ABC-1-index.md"));
+  assert.equal(label(view, "tn-next"), "New context: DEF-2");
+  await click(view, "tn-settings-cancel");
+  await until(() => view.doc?.path.endsWith("DEF-2-index.md"), "DEF-2 shown");
+});
+
+test("context: a conflict waits until Discard, with no Switch button", async () => {
+  const root = ticketVault(), file = join(root, "Tickets/ABC-1/ABC-1-index.md");
+  H.props = { vault: root }; H.spaces = [space("ABC-1")];
+  const view = await mount();
+  await editIndex(view, "mine");
+  writeFileSync(file, "theirs");
+  await click(view, "tn-mode");
+  assert.equal(view.doc.conflict, "changed");
+  H.spaces = [space("DEF-2")];
+  render(view); await settle();
+  assert.match(label(view, "tn-next"), /^New context: DEF-2\. Overwrite or discard/);
+  assert.ok(!UI.clicks.has("tn-switch"));
+  assert.equal(editor(view)?.value(), "mine");
+  await click(view, "tn-discard");
+  await until(() => view.doc?.path.endsWith("DEF-2-index.md"), "DEF-2 shown");
+  assert.equal(readFileSync(file, "utf8"), "theirs");
 });
