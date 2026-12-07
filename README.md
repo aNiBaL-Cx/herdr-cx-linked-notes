@@ -188,7 +188,7 @@ The search tests run the real search script on temporary folders. The panel test
 
 `npm run typecheck` runs `scripts/typecheck.sh`. It copies `herdr.d.ts` and `gpui-kit.d.ts` from `$HERDR_APP_HOME` (default `~/.config/herdr-app`) into `mods/cx-linked-notes/`, where git ignores them, then runs `tsc` with `--strict false`. It needs Node, network access for `npx` to fetch TypeScript 5, and an installed Herdr that provides the two files. Some reported errors are known: Herdr's typings declare `theme()` as `Record<string, string>` but color setters want `` `#${string}` ``, and `settings().font_family` is `unknown`.
 
-CI (`.github/workflows/test.yml`) runs `npm test` on Node 22 and 24. It does not type-check, because the `.d.ts` files are not in the repository.
+CI (`.github/workflows/test.yml`) runs `npm test` on Node 22 and 24. It also runs `tests/install.test.sh` under `sh` and `dash`. It does not type-check, because the `.d.ts` files are not in the repository.
 
 ## Author
 

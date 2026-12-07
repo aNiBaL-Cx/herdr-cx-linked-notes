@@ -20,7 +20,7 @@ fails=0
 
 # Fresh repository copy and Herdr home for each case.
 setup() {
-  rm -rf "$tmp/repo" "$tmp/app" "$tmp/other" "$tmp/log"
+  rm -rf "$tmp/repo" "$tmp/alias" "$tmp/app" "$tmp/other" "$tmp/log"
   mkdir -p "$tmp/repo/mods" "$tmp/app/layouts" "$tmp/app/mods" "$tmp/other"
   cp "$root/install.sh" "$root/keys.json" "$tmp/repo/"
   cp -R "$root/mods/$id" "$tmp/repo/mods/"
@@ -74,6 +74,7 @@ check "uninstall removes own link" '[ $code = 0 ] && absent'
 check "install + uninstall leave keys.json and layouts alone" '[ "$before" = "$(sum)" ]'
 run --uninstall
 check "uninstall with nothing there" '[ $code = 0 ] && echo "$out" | grep -q "nothing to remove"'
+check "uninstall names where settings live" 'echo "$out" | grep -q "shared.json"'
 
 setup; ln -s "$tmp/other" "$dst"; run --uninstall
 check "uninstall leaves a foreign link" '[ $code != 0 ] && link_is "$tmp/other"'
@@ -83,5 +84,15 @@ check "uninstall leaves a real folder" '[ $code != 0 ] && [ "$(ls -A "$dst")" = 
 
 setup; run --bogus
 check "unknown option refused" '[ $code = 2 ] && absent'
+run foo
+check "unknown argument refused" '[ $code = 2 ] && absent && echo "$out" | grep -q usage'
+run --uninstall extra
+check "extra argument refused" '[ $code = 2 ] && echo "$out" | grep -q usage'
+
+# A link made through a symlinked path to the repository is still ours.
+setup; ln -s "$tmp/repo" "$tmp/alias"; ln -s "$tmp/alias/mods/$id" "$dst"; run
+check "link through a symlinked repo path is relinked" '[ $code = 0 ] && link_is "$src" && echo "$out" | grep -q relinked'
+setup; ln -s "$tmp/repo" "$tmp/alias"; ln -s "$tmp/alias/mods/$id" "$dst"; run --uninstall
+check "uninstall removes a link through a symlinked repo path" '[ $code = 0 ] && absent'
 
 [ $fails = 0 ] && echo "install.sh: all cases pass under $shell" || { echo "$fails failed under $shell"; exit 1; }
