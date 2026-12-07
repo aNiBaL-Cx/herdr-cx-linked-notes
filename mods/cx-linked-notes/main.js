@@ -210,8 +210,8 @@ export default class LinkedNotes extends View {
     const t = this.current();
     this.key = this.seen = t?.key ?? null;
     cx.spawn((cx) => this.load(cx, t));
-    // Herdr 0.1.20 does not re-render a mod when focus moves between terminals (observed; AGENTS.md says it
-    // does). Each second, compare the context key from cheap host reads; on a change, render handles it
+    // AGENTS.md says a focus change re-renders mods. With scripted focus changes on Herdr 0.1.20 the panel stayed
+    // stale, possibly only because the window was in the background. Each second, compare the context key from cheap host reads; on a change, render handles it
     // (load, or the Switch notice while busy). No search per tick.
     if (!checking()) this.poll = cx.timer.every(1000, (cx) => {
       const key = this.current()?.key ?? null;
