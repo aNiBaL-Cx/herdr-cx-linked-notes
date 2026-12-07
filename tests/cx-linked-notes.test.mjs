@@ -1195,7 +1195,7 @@ test("editors are released when leaving them: switching notes, View and Discard"
   await editIndex(view, "two");
   e = editor(view);
   await click(view, "tn-mode");
-  assert.equal(editor(view), null);
+  await until(() => editor(view) === null, "View closes the editor");
   assert.ok(e.released, "View releases the editor");
   await editIndex(view, "three");
   e = editor(view);
