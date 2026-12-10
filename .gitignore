@@ -2,3 +2,4 @@
 node_modules/
 *.log
 REVIEW-PROMPT.md
+.privacy-patterns
