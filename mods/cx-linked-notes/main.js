@@ -422,8 +422,8 @@ export default class LinkedNotes extends View {
   }
 
   edit(doc, value = doc.base, focus = true) {
-    const t = theme();
-    doc.editor = EditorState.new({ language: "markdown", value, font_family: settings().font_family,
+    const t = /** @type {Record<string, import("gpui-kit").Color>} */ (theme());
+    doc.editor = EditorState.new({ language: "markdown", value, font_family: /** @type {string} */ (settings().font_family),
       syntax: { heading: t.ansi4, strong: t.ansi3, emphasis: t.ansi5, code: t.ansi2, quote: t.dim, list: t.ansi6, link: t.dim } });
     doc.editor.on("change", (_e, cx) => cx.notify());
     doc.editor.on("blur", (_e, cx) => { cx.spawn((cx) => this.save(doc, cx)); });
@@ -640,7 +640,7 @@ export default class LinkedNotes extends View {
     // Host calls (exec, file reads) don't run inside render, and a spawned body starts there: defer the load.
     // While busy the context waits: the notice below offers Switch, and closing the editor or form switches.
     if (key !== this.key && !this.busy()) { this.key = key; cx.timer.after(0, (cx) => { cx.spawn((cx) => this.load(cx, next)); }); }
-    const t = theme(), doc = this.doc, editing = Boolean(doc?.editor), status = this.status(doc), p = config(this.projectId());
+    const t = /** @type {Record<string, import("gpui-kit").Color>} */ (theme()), doc = this.doc, editing = Boolean(doc?.editor), status = this.status(doc), p = config(this.projectId());
     // The open form compares projects: resolve a space folder seen only while the form waited.
     const folder = here()?.folder;
     if (this.form && folder && !this.ids.has(folder) && this.pending !== folder) {
@@ -687,6 +687,6 @@ export default class LinkedNotes extends View {
         .when(Boolean(status?.[1]), (el) => el.child(this.button("tn-discard", "Discard edit", t, (cx) => this.discard(cx), "x")))))
       .when(Boolean(doc) && !editing && !this.form, (el) => el.child(v_flex().id("tn-body").flex_1().min_h(0).overflow_y_scrollbar().p(14)
         .child(TextView.markdown("tn-md", doc.base.replace(frontmatter, "")).selectable(true))))
-      .when(editing && !this.form, (el) => el.child(Editor.new(doc.editor).font_family(settings().font_family).text_size(13).flex_1().min_h(0)));
+      .when(editing && !this.form, (el) => el.child(Editor.new(doc.editor).font_family(/** @type {string} */ (settings().font_family)).text_size(13).flex_1().min_h(0)));
   }
 }
