@@ -47,7 +47,7 @@ const icon = (name, size = 13) => svg(`mods/workspace-chrome/${name}.svg`).size(
 // make it read any file by absolute path.
 const DRAWN = ["png", "jpg", "jpeg", "gif", "webp", "bmp"], REFUSED = ["avif", "svg"];
 const IMAGES = "data/cx-linked-notes/images"; // under appHome()
-const MAX_PICTURES = 50; // per note: the body is not virtualised
+const MAX_PICTURES = 50, OVER = `Image not shown, over ${MAX_PICTURES} in this note`; // the body is not virtualised
 const IMAGE_FILE = new RegExp(`\\.(${DRAWN.join("|")})$`, "i"), LINK_NAME = new RegExp(`^\\d+-\\d+-\\d+\\.(${DRAWN.join("|")})$`, "i");
 const MAX_IMAGE = 20 * 1024 * 1024;
 const PRUNE = "\\( -name .git -o -name .trash -o -name .obsidian \\) -prune -o -type f";
@@ -287,20 +287,23 @@ function picture([, , wiki, pipes, alt, dest]) {
 // The note as a list of Markdown strings and pictures {src, label, w}. `images` maps a target to {src} or
 // {error}; a target it lacks is still loading. An image alone on its line becomes a picture there. Within text, a
 // list, a quote or a table its label stays, and the picture goes below, at the next line where a new TextView
-// reads the rest the same: after a blank line, at a heading or at a list item, none of them indented.
+// reads the rest the same: after a blank line, at a heading or at a list item, none of them indented. Each text
+// starts with the note's link definitions ([ref]: url), which show nothing.
 export function blocks(text, images = new Map()) {
   if (!text.includes("![")) return [text];
   let count = 0;
-  const out = []; let lines = [], held = [], fence = null, list = false, blank = true;
+  const out = [], defs = []; let lines = [], held = [], fence = null, list = false, blank = true;
   const flush = () => { if (lines.some((l) => l.trim())) out.push(lines.join("\n")); out.push(...held); lines = []; held = []; };
   for (const line of text.split("\n")) {
     const mark = line.match(/^[ \t>]*(?:(?:[-*+]|\d+[.)])[ \t]+)*(`{3,}|~{3,})([^]*)$/), item = /^(?:[-*+]|\d+[.)])\s/.test(line);
     if (held.length && !fence && /^\S/.test(line) && (blank || item || /^#{1,6}\s/.test(line))) flush();
     if (fence) { if (mark?.[1].startsWith(fence) && !mark[2].trim()) fence = null; lines.push(line); blank = false; continue; }
     if (mark && !(mark[1][0] === "`" && mark[2].includes("`"))) { fence = mark[1]; lines.push(line); blank = false; continue; }
+    if (/^ {0,3}\[[^\]^][^\]]*\]:\s*\S/.test(line)) defs.push(line);
     if (/^\S/.test(line)) list = item || (list && !blank);
     blank = !line.trim();
-    if (!line.includes("![") || (!list && /^(?: {4}|\t)/.test(line))) { lines.push(line); continue; }
+    // Over 10,000 characters a line stays as it is: IMAGE can take quadratic time.
+    if (!line.includes("![") || line.length > 10_000 || (!list && /^(?: {4}|\t)/.test(line))) { lines.push(line); continue; }
     const found = [];
     const kept = line.replace(IMAGE, (...m) => {
       const p = picture(/** @type {any} */ (m));
@@ -308,7 +311,7 @@ export function blocks(text, images = new Map()) {
       if (p.remote) return /^https?:/i.test(p.target) ? `[${escape(p.label)} ↗](<${p.target.replace(/[<>]/g, encodeURIComponent)}>)` : `*Image not shown: ${escape(p.label)}*`;
       const at = images.get(p.target);
       if (at?.error) return `*${at.error}: ${escape(p.label)}*`;
-      if (at && ++count > MAX_PICTURES) return `*Image not shown, over ${MAX_PICTURES} in this note: ${escape(p.label)}*`;
+      if (at && ++count > MAX_PICTURES) return `*${OVER}: ${escape(p.label)}*`;
       if (at) found.push({ src: at.src, label: p.label, w: p.w });
       return at && /^\S/.test(line) ? `\0${escape(p.label)}\0` : escape(p.label);
     });
@@ -317,7 +320,7 @@ export function blocks(text, images = new Map()) {
     else lines.push(kept.replaceAll("\0", ""));
   }
   flush();
-  return out;
+  return defs.length && out.length > 1 ? out.map((b) => (typeof b === "string" ? `${defs.join("\n")}\n\n${b}` : b)) : out;
 }
 
 // The local images a note asks for.
@@ -354,7 +357,8 @@ export async function findImages(text, note, root) {
   const paths = new Map();
   for (const t of wanted) {
     const path = resolveImage(t, note, root, attachments, files);
-    if (path) paths.set(t, path);
+    if (path && paths.size >= MAX_PICTURES) images.set(t, { error: OVER });
+    else if (path) paths.set(t, path);
     else images.set(t, { error: REFUSED.includes(t.split(".").pop().toLowerCase()) ? "Image type not supported" : "Image not found" });
   }
   if (!paths.size) return images;
@@ -548,7 +552,7 @@ export default class LinkedNotes extends View {
       this.message = `Could not read ${path.split("/").pop()}: ${text === null ? "the file is gone" : errorText(text)}`;
       return cx.notify();
     }
-    const doc = this.doc = { path, base: text, editor: null, saving: null, conflict: null, changed: false, recovered: false, images: new Map() };
+    const doc = this.doc = { root: this.root, path, base: text, editor: null, saving: null, conflict: null, changed: false, recovered: false, images: new Map() };
     this.message = null; this.failed = false;
     const draft = drafts.get(path);
     if (draft?.value === text) drafts.drop(path);
@@ -562,7 +566,7 @@ export default class LinkedNotes extends View {
   async pictures(doc, cx) {
     if (doc.editor) return;
     const run = doc.run = (doc.run ?? 0) + 1;
-    const images = await findImages(doc.base.replace(frontmatter, ""), doc.path, this.root).catch(() => null);
+    const images = await findImages(doc.base.replace(frontmatter, ""), doc.path, doc.root).catch(() => null);
     if (!images || doc !== this.doc || run !== doc.run) return;
     doc.images = images;
     cx.notify();
@@ -616,7 +620,6 @@ export default class LinkedNotes extends View {
       doc.editor.set_selected_range({ start: Math.min(r.start, text.length), end: Math.min(r.end, text.length) });
     } else doc.changed = true;
     cx.notify();
-    await this.pictures(doc, cx);
   }
 
   // One watch on the shown note's folder, re-armed when Herdr reclaims it, retried when it fails.
@@ -631,7 +634,8 @@ export default class LinkedNotes extends View {
         if (!changed.length) await cx.sleep(1000);
         const before = doc.base;
         await this.refresh(doc, op, cx);
-        if (doc.base === before && changed.some((p) => p === dir || IMAGE_FILE.test(p))) await this.pictures(doc, cx);
+        // Not awaited: the next watch must start at once, or it misses the last save of a burst.
+        if (doc.base !== before || changed.some((p) => p === dir || IMAGE_FILE.test(p))) cx.spawn((cx) => this.pictures(doc, cx));
       }
     });
   }

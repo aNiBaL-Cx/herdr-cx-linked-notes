@@ -1245,6 +1245,30 @@ test("images: remote ones become links, embedded, missing and loading ones becom
   assert.deepEqual(targets("![](https://example.com/a.png) ![[a.png]] ![x](my%20b.png) `![[c.png]]`"), ["a.png", "my b.png"]);
 });
 
+test("images: link definitions reach every piece of text, footnotes and fenced ones do not", () => {
+  assert.deepEqual(blocks("[docs][d]\n\n![[a.png]]\n\nmore\n\n[d]: https://example.com\n[^1]: foot\n```\n[x]: y\n```", shot),
+    ["[d]: https://example.com\n\n[docs][d]\n", A, "[d]: https://example.com\n\n\nmore\n\n[d]: https://example.com\n[^1]: foot\n```\n[x]: y\n```"]);
+});
+
+test("images: a very long line stays as it is and costs nothing", () => {
+  const line = "![".repeat(20_000), start = Date.now();
+  assert.deepEqual(blocks(line, shot), [line]);
+  assert.ok(Date.now() - start < 500);
+});
+
+test("images: the folder is watched again while the image search still runs", async () => {
+  const root = makeVault({ "ABC-1.md": "![[a.png]]", "a.png": PNG });
+  H.appHome = makeVault({}, "app"); H.spaces = [space("ABC-1")]; H.props = { vault: root };
+  const view = await mount();
+  await until(() => view.doc.images.size, "first search");
+  const exec = H.exec, n = H.watches.length, gate = deferred();
+  H.exec = async (...a) => { await gate.promise; return exec(...a); };
+  H.watches.at(-1).fire([join(root, "a.png")]);
+  await until(() => H.watches.length > n, "the next watch");
+  gate.resolve();
+  await settle();
+});
+
 test("images: names resolve like Obsidian's and never leave the vault", () => {
   const files = ["/v/n/a.png", "/v/a.png", "/v/att/b.png", "/v/deep/er/b.png", "/v/deep/c.png", "/v/zz/deep/c.png", "/v/n/caf\u0065\u0301.png"];
   const at = (t, att = null) => resolveImage(t, "/v/n/note.md", "/v", att, files);
@@ -1298,6 +1322,15 @@ test("images: at most 50 show in a note", () => {
   const shown = blocks("![[a.png]]\n".repeat(52), shot);
   assert.equal(shown.filter((b) => b.src).length, 50);
   assert.match(shown.at(-1), /over 50 in this note: a\.png\*$/m);
+});
+
+test("images: at most 50 different ones are linked", async () => {
+  const names = Array.from({ length: 52 }, (_, i) => `i${i}.png`);
+  const root = makeVault(Object.fromEntries([["n.md", ""], ...names.map((n) => [n, PNG])]));
+  H.appHome = makeVault({}, "app");
+  const found = await findImages(names.map((n) => `![[${n}]]`).join("\n"), join(root, "n.md"), root);
+  assert.equal([...found.values()].filter((v) => v.src).length, 50);
+  assert.match(found.get("i51.png").error, /over 50/);
 });
 
 test("images: the panel shows the note's image, and one added later when the folder changes", async () => {

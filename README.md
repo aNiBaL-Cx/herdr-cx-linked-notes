@@ -166,7 +166,9 @@ Herdr only draws images from its own folder, so the panel keeps symlinks to the 
 ## Known limitations
 
 - Notes larger than 1 MiB can't be opened: Herdr's file API refuses them, and the panel says so.
-- Images written as HTML (`<img>`) or in reference style (`![alt][ref]`) leave a blank space, as does a damaged image file.
+- Images written as HTML (`<img>`) or in reference style (`![alt][ref]`) leave a blank space, as does a damaged image file. A HEIC file shows as missing.
+- An HTML block such as `<details>` is cut in two when it holds an image and a blank line.
+- Opening or changing a note reads all its images again, to notice changed ones.
 - An image changed outside the note's folder shows its new version the next time the note loads.
 - Selected text stops at a picture: you can't select across it.
 - Spaces on remote machines are not supported: the panel says so and shows no local notes.
