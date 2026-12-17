@@ -1,10 +1,10 @@
 import { View, div, svg, image } from "gpui-kit";
 import { v_flex, h_flex, TextView, Editor, EditorState, InputState, Input } from "gpui-base";
-import { spaces, panes, run, exec, readTextFile, writeTextFile, watchFolder, theme, settings, props, home, appHome, checking, focused, shared, setShared } from "herdr";
+import { spaces, panes, run, exec, readTextFile, writeTextFile, watchFolder, theme, settings, props, home, appHome, checking, focused, window, shared, setShared } from "herdr";
 
 // CX Linked Notes: the Markdown notes linked to the active space by name, from a notes folder: every .md
 // under a folder named after it, plus notes named after it anywhere else in the folder. Viewed as
-// Markdown, edited in place, optionally opened in Obsidian.
+// Markdown, edited in place, optionally opened in Obsidian, Zed, VS Code or with a custom command.
 //
 // Notes folder: props.vault (keys.json: pane.split {mod: "cx-linked-notes", props: {vault: "~/notes"}}),
 // else the nearest notes/ folder above the terminal's folder.
@@ -22,8 +22,8 @@ import { spaces, panes, run, exec, readTextFile, writeTextFile, watchFolder, the
 // Settings (the panel's Settings button) are saved per project (its git repository, else the space
 // folder) in Herdr's shared state, so every Notes panel of the project sees them whatever its props,
 // and override the same props. Settings saved in localStorage by older versions are imported once.
-// Creating and editing notes are off unless allow_create / allow_edit is true: Obsidian may write the
-// same file at the same time.
+// Creating and editing notes are off unless allow_create / allow_edit is true: another app may write
+// the same file at the same time.
 //
 // Images: TextView.markdown draws none, and image() only reads paths under Herdr's own folder. So the note is
 // split around its images, and each image found in the notes folder gets a symlink in IMAGES. Remote images
@@ -93,7 +93,30 @@ export const FIELDS = [
   ["vault", "Notes folder", "the nearest notes/ folder above the space", "folder"],
   ["new_in", "New notes in", "the notes folder itself", "folder-plus"],
   ["template", "Template", "none: the note starts with # <name>", "file-text"],
+  ["open_command", "Command", "for example: open -a Cursor {path}", "terminal"], // shown only with open_with "custom"
 ];
+
+// open_with values and their names; anything else means the first. Then the command that opens the note at `path`
+// (absolute), run without a shell. On macOS `open -a` finds an app that has no command on PATH.
+export const APPS = [["obsidian", "Obsidian"], ["zed", "Zed"], ["vscode", "VS Code"], ["custom", "Custom"]];
+export const app = (p) => APPS.find(([k]) => k === p.open_with) ?? APPS[0];
+export function openArgv(p, path, mac) {
+  switch (app(p)[0]) {
+    case "zed": return mac ? ["open", "-a", "Zed", path] : ["zed", path];
+    case "vscode": return mac ? ["open", "-a", "Visual Studio Code", path] : ["code", path];
+    case "custom": return customArgv(p.open_command ?? "", path);
+    default: return [mac ? "open" : "xdg-open", `obsidian://open?path=${encodeURIComponent(path)}`];
+  }
+}
+
+// Splits a custom command at whitespace; "…" and '…' keep words together. No escapes, variables or globs. A leading ~
+// is the home folder. {path} is replaced after the split, so a path never becomes more than its own argument.
+function customArgv(command, path) {
+  const word = /(?:"[^"]*"|'[^']*'|[^\s"'])+/g, words = command.match(word) ?? [];
+  if (!command.includes("{path}")) throw new Error("set a command that contains {path} in Settings");
+  if (command.replace(word, "").trim()) throw new Error("the command has an unclosed quote");
+  return words.map((w) => w.replace(/"([^"]*)"|'([^']*)'/g, (_m, a, b) => a ?? b).replace(/^~(?=\/|$)/, () => home()).replaceAll("{path}", () => path));
+}
 
 // The old project of a space folder: the repo above /.worktrees/, else the folder itself. It still keys
 // the legacy localStorage settings (`settings:<project>`).
@@ -122,8 +145,10 @@ export const settingsKey = (id) => `${MOD}.settings.v1:${id}`;
 const stored = (id) => /** @type {any} */ (shared(settingsKey(id)));
 
 const parse = (raw) => { try { const v = JSON.parse(raw); return v && typeof v === "object" ? v : null; } catch { return null; } };
-// ponytail: compares by JSON text; values saved by this panel always list their keys in the same order.
-const same = (a, b) => JSON.stringify(a) === JSON.stringify(b);
+// Whether legacy settings equal the shared ones, key by key. Settings saved before open_with and open_command
+// existed lack them: that alone is no difference.
+const same = (old, cur) => Boolean(cur) && [...new Set([...Object.keys(old), ...Object.keys(cur)])].every((k) =>
+  (!(k in old) && ["open_with", "open_command"].includes(k)) || JSON.stringify(old[k]) === JSON.stringify(cur[k]));
 
 // Where the nearest notes/ is looked up from, for the load key: a folder inside <repo>/.worktrees/<name>
 // counts as that worktree (not the repo: a worktree may hold its own notes/), anything else as itself.
@@ -146,14 +171,14 @@ export function config(id) {
   return { ...strings(props()), ...strings(id ? stored(id)?.settings : null) };
 }
 
-// Drops a text field (vault, new_in, template) whose value is not a string, so a hand-edited shared.json or
+// Drops a text field (FIELDS) whose value is not a string, so a hand-edited shared.json or
 // props value can't break render; the props value, if any, then applies.
 const strings = (o) => Object.fromEntries(Object.entries(o && typeof o === "object" ? o : {})
   .filter(([k, v]) => typeof v === "string" || !FIELDS.some(([f]) => f === k)));
 
 // A settings value for people to read, for the stale-form notice.
-const describe = (raw) => ((s) => [...FIELDS.map(([k, label]) => `${label} ${s[k] ? tilde(s[k]) : "(default)"}`),
-  `create as ${s.new_as ?? "note"}`, `create ${s.allow_create === true ? "on" : "off"}`, `edit ${s.allow_edit === true ? "on" : "off"}`].join(", "))(strings(raw));
+const describe = (raw) => ((s) => [...FIELDS.filter(([k]) => k !== "open_command" || app(s)[0] === "custom").map(([k, label]) => `${label} ${s[k] ? tilde(s[k]) : "(default)"}`),
+  `open with ${app(s)[1]}`, `create as ${s.new_as ?? "note"}`, `create ${s.allow_create === true ? "on" : "off"}`, `edit ${s.allow_edit === true ? "on" : "off"}`].join(", "))(strings(raw));
 
 // Where the active space's context comes from, from Herdr's state only (no host calls). `last` maps a
 // space id to the terminal last focused there, {pane} or a layout block's {cwd, machine}; this updates it.
@@ -665,13 +690,17 @@ export default class LinkedNotes extends View {
     if ((await this.settle(cx)) && doc === this.doc && doc.editor) { doc.editor.release(); doc.editor = null; cx.notify(); await this.pictures(doc, cx); }
   }
 
-  async obsidian() {
-    const url = `obsidian://open?path=${encodeURIComponent(this.doc.path)}`;
+  // Opens the shown note in the app the settings pick.
+  async open() {
+    const p = config(this.projectId()), [key, name] = app(p);
+    let error = null;
     try {
-      const r = await exec("sh", ["-c", 'if command -v open >/dev/null 2>&1; then exec open "$1"; else exec xdg-open "$1"; fi', "sh", url]);
-      this.failed = Boolean(r.code);
-      this.message = r.code ? `Could not open Obsidian: ${r.stderr.trim() || `exit ${r.code}`}` : null;
-    } catch (e) { this.failed = true; this.message = `Could not open Obsidian: ${errorText(e)}`; }
+      const [command, ...args] = openArgv(p, this.doc.path, window()?.platform === "macos");
+      const r = await exec(command, args, { cwd: home() });
+      if (r.code) error = r.stderr.trim() || `exit ${r.code}`;
+    } catch (e) { error = errorText(e); }
+    this.failed = Boolean(error);
+    this.message = error && `${key === "custom" ? "Could not run the open command" : `Could not open ${name}`}: ${error}`;
   }
 
   // Opens the form on the shared value as it is now. `base` is that value, to detect a save from another
@@ -694,6 +723,7 @@ export default class LinkedNotes extends View {
   fillForm(c) {
     const f = this.form;
     f.as = c.new_as in SHAPES ? c.new_as : "note";
+    f.app = app(c)[0];
     f.allow = { allow_create: c.allow_create === true, allow_edit: c.allow_edit === true };
     for (const [k] of FIELDS) f.inputs[k].set_value(typeof c[k] === "string" ? c[k] : "");
   }
@@ -711,7 +741,7 @@ export default class LinkedNotes extends View {
     if (save) {
       const f = this.form, cur = stored(f.project);
       if (!force && JSON.stringify(cur ?? null) !== f.base) { f.stale = describe(cur?.settings); return; }
-      const s = { new_as: f.as, ...f.allow };
+      const s = { new_as: f.as, open_with: f.app, ...f.allow };
       for (const [k] of FIELDS) s[k] = f.inputs[k].value().trim();
       setShared(settingsKey(f.project), { settings: s, legacy: cur?.legacy ?? null }); // a changed vault changes subject().key: render reloads
     }
@@ -721,9 +751,12 @@ export default class LinkedNotes extends View {
 
   settings(t) {
     const heading = (glyph, label) => h_flex().gap(6).items_center().text_size(12).text_color(t.dim).child(icon(glyph)).child(label);
-    const f = this.form, choice = (as, label) => div().id(`tn-as-${as}`).px(8).py(2).rounded(6).cursor_pointer().text_size(12)
-      .text_color(f.as === as ? t.foreground : t.dim).when(f.as === as, (s) => s.bg(t.border))
-      .on_click((_e, cx) => { f.as = as; cx.notify(); }).child(label);
+    // One of the values of form field `k` ("as" or "app").
+    const f = this.form, choice = (k, value, label) => div().id(`tn-${k}-${value}`).px(8).py(2).rounded(6).cursor_pointer().text_size(12)
+      .text_color(f[k] === value ? t.foreground : t.dim).when(f[k] === value, (s) => s.bg(t.border))
+      .on_click((_e, cx) => { f[k] = value; cx.notify(); }).child(label);
+    const field = (/** @type {string[]} */ [k, label, , glyph]) => v_flex().gap(4).child(heading(glyph, label))
+      .child(Input.new(f.inputs[k]).h(30).px(8).rounded(8).border_1().border_color(t.input).bg(t.background).text_size(12));
     // Like Herdr's prompt and confirm: Cancel then a solid primary button, bottom right.
     const action = (id, label, primary, onClick) => h_flex().id(id).h(30).px(12).items_center().rounded(8).border_1()
       .border_color(primary ? t.solid : t.input).bg(primary ? t.solid : t.raised).text_color(primary ? t.solid_foreground : t.foreground)
@@ -740,15 +773,18 @@ export default class LinkedNotes extends View {
         .when(Boolean(this.projectId()) && f.project !== this.projectId(), (el) => el.child(div().id("tn-settings-elsewhere").text_size(12).text_color(t.blocked)
           .child("The shown space is in another project: saving still changes the project above."))))
       .child(v_flex().gap(4).child(heading("circle-check", "Allow"))
-        .child(div().text_size(12).text_color(t.dim).child("Off by default: Obsidian may write the same note at the same time."))
+        .child(div().text_size(12).text_color(t.dim).child("Off by default: Obsidian or another app may write the same note at the same time."))
         .child(h_flex().flex_wrap().gap(4).children([["allow_create", "Create notes"], ["allow_edit", "Edit notes"]].map(([k, label]) =>
           h_flex().id(`tn-${k}`).gap(4).items_center().px(8).py(2).rounded(6).cursor_pointer().text_size(12)
             .text_color(f.allow[k] ? t.foreground : t.dim).when(f.allow[k], (s) => s.bg(t.border))
             .on_click((_e, cx) => { f.allow[k] = !f.allow[k]; cx.notify(); }).child(icon(f.allow[k] ? "check" : "x")).child(label)))))
-      .children(FIELDS.map(([k, label, , glyph]) => v_flex().gap(4).child(heading(glyph, label))
-        .child(Input.new(f.inputs[k]).h(30).px(8).rounded(8).border_1().border_color(t.input).bg(t.background).text_size(12))))
+      .child(v_flex().gap(4).child(heading("monitor", "Open with"))
+        .child(h_flex().flex_wrap().gap(4).children(APPS.map(([k, label]) => choice("app", k, label)))))
+      .when(f.app === "custom", (el) => el.child(v_flex().id("tn-settings-command").gap(4).child(field(FIELDS.find(([k]) => k === "open_command")))
+        .child(div().text_size(12).text_color(t.dim).child("{path} becomes the note's path. Quote words that contain spaces. Runs without a shell and must exit within 30 seconds."))))
+      .children(FIELDS.filter(([k]) => k !== "open_command").map(field))
       .child(v_flex().gap(4).child(heading("layers", "Create as"))
-        .child(h_flex().flex_wrap().gap(4).children(Object.keys(SHAPES).map((as) => choice(as, shape({ new_as: as }, "<name>"))))))
+        .child(h_flex().flex_wrap().gap(4).children(Object.keys(SHAPES).map((as) => choice("as", as, shape({ new_as: as }, "<name>"))))))
       .child(div().text_size(12).text_color(t.dim)
         .child("A leading ~ means your home folder. New notes in and Template are relative to the notes folder; Template may also start with ~ or /. In the template, {{title}} becomes the name and {{date}} today's date.")))
       .when(Boolean(f.stale), (el) => el.child(h_flex().id("tn-settings-stale").flex_none().flex_wrap().px(14).py(8).gap(8).items_center().border_t(1).border_color(t.border)
@@ -803,6 +839,7 @@ export default class LinkedNotes extends View {
     // While busy the context waits: the notice below offers Switch, and closing the editor or form switches.
     if (key !== this.key && !this.busy()) { this.key = key; cx.timer.after(0, (cx) => { cx.spawn((cx) => this.load(cx, next)); }); }
     const t = /** @type {Record<string, import("gpui-kit").Color>} */ (theme()), doc = this.doc, editing = Boolean(doc?.editor), status = this.status(doc), p = config(this.projectId());
+    const [openWith, opener] = app(p), custom = openWith === "custom";
     // The open form compares projects: resolve a space folder seen only while the form waited.
     const folder = here()?.folder;
     if (this.form && folder && !this.ids.has(folder) && this.pending !== folder) {
@@ -827,9 +864,9 @@ export default class LinkedNotes extends View {
           .when(editing || p.allow_edit === true, (el) => el.child(head("tn-mode", editing ? "View" : "Edit", async (cx) => { if (editing) await this.view(cx); else this.edit(doc); },
             editing ? "file-text" : "square-pen", editing ? "Save and show the note as Markdown" : "Edit this note here")))
           .when(editing, (el) => el.child(head("tn-save", save, (cx) => this.save(doc, cx), "check", save === "Save •" ? "Save: unsaved changes" : save)))
-          .child(head("tn-obsidian", "Obsidian ↗", () => this.obsidian(), "monitor", "Open this note in Obsidian")))
+          .child(head("tn-open", `${custom ? "Open" : opener} ↗`, () => this.open(), "monitor", custom ? "Open this note with your command" : `Open this note in ${opener}`)))
         .child(head("tn-settings-open", this.form ? "Close settings" : "Settings", () => (this.form ? this.closeSettings(false) : this.openSettings()),
-          this.form ? "x" : "settings", this.form ? "Close settings without saving" : "Notes folder, new notes and permissions for this project")))
+          this.form ? "x" : "settings", this.form ? "Close settings without saving" : "Notes folder, new notes, permissions and the app to open notes in, for this project")))
       .when(Boolean(waiting), (el) => el.child(h_flex().px(14).py(8).gap(4).items_center().border_b(1).border_color(t.border)
         .child(div().id("tn-next").flex_1().min_w(0).text_size(12).text_color(t.ansi3).child(waiting))
         .when(!doc?.conflict, (el) => el.child(this.button("tn-switch", "Switch", t, (cx) => this.switch(cx), "chevron-right")))))

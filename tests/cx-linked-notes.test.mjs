@@ -436,15 +436,111 @@ test("frontmatter is hidden for LF and CRLF notes", async () => {
   assert.equal(TextView.last, "# ABC-1 index\n");
 });
 
-test("Obsidian gets an encoded obsidian:// URL; a failure is shown", async () => {
-  const root = makeVault({ "ABC-1/a b&c#.md": "" });
-  H.props = { vault: root }; H.spaces = [space("ABC-1")];
+// Clicks the open button with `props` on `platform`; returns the exec calls and the message shown.
+async function openWith(props, platform, exec = async () => ({ code: 0, stdout: "", stderr: "" })) {
+  const root = makeVault({ "ABC-1/a b&c#$&`x`.md": "" });
+  H.exec = DEFAULTS.exec;
+  H.props = { vault: root, ...props }; H.spaces = [space("ABC-1")]; H.window = { platform };
+  const view = await mount(), seen = [];
+  H.exec = async (cmd, args, options) => { seen.push([cmd, ...args]); assert.equal(options.cwd, H.home); return exec(cmd, args, options); };
+  UI.labels.clear(); UI.tooltips.clear();
+  await click(view, "tn-open");
+  return { view, seen, path: join(root, "ABC-1/a b&c#$&`x`.md"), label: UI.labels.get("tn-open"), tip: UI.tooltips.get("tn-open") };
+}
+
+test("open with: each choice runs its command, on macOS and Linux, and names the button", async () => {
+  const url = (path) => `obsidian://open?path=${encodeURIComponent(path)}`;
+  const cases = [
+    [undefined, "Obsidian", (p) => ["open", url(p)], (p) => ["xdg-open", url(p)]],
+    ["obsidian", "Obsidian", (p) => ["open", url(p)], (p) => ["xdg-open", url(p)]],
+    ["nope", "Obsidian", (p) => ["open", url(p)], (p) => ["xdg-open", url(p)]],
+    [7, "Obsidian", (p) => ["open", url(p)], (p) => ["xdg-open", url(p)]],
+    ["zed", "Zed", (p) => ["open", "-a", "Zed", p], (p) => ["zed", p]],
+    ["vscode", "VS Code", (p) => ["open", "-a", "Visual Studio Code", p], (p) => ["code", p]],
+  ];
+  for (const [open_with, name, mac, linux] of cases) {
+    for (const [platform, argv] of [["macos", mac], ["linux", linux]]) {
+      const r = await openWith({ open_with }, platform);
+      assert.deepEqual(r.seen, [argv(r.path)], `${open_with} on ${platform}`);
+      assert.equal(r.view.message, null);
+      assert.equal(r.label, `${name} ↗`);
+      assert.equal(r.tip, `Open this note in ${name}`);
+    }
+  }
+});
+
+test("open with: a custom command is split once, without a shell; the path stays one argument", async () => {
+  const r = await openWith({ open_with: "custom", open_command: `~/bin/ed  --title "my  notes" 'a"b' --file="{path}" {path} $HOME ~x a~/b ~` }, "macos");
+  assert.deepEqual(r.seen, [[`${H.home}/bin/ed`, "--title", "my  notes", 'a"b', `--file=${r.path}`, r.path, "$HOME", "~x", "a~/b", H.home]]);
+  assert.equal(r.label, "Open ↗");
+  assert.equal(r.tip, "Open this note with your command");
+});
+
+test("open with: an unusable custom command runs nothing and says why", async () => {
+  for (const [open_command, why] of [[undefined, /contains \{path\}/], ["", /contains \{path\}/], ["typora", /contains \{path\}/], ['ed "{path}', /unclosed quote/], ["ed '{path}", /unclosed quote/]]) {
+    const r = await openWith({ open_with: "custom", open_command }, "macos");
+    assert.deepEqual(r.seen, [], String(open_command));
+    assert.match(r.view.message, /^Could not run the open command: /);
+    assert.match(r.view.message, why);
+    assert.equal(r.view.failed, true);
+  }
+});
+
+test("open with: a failure is shown with the app's name, and the next success clears it", async () => {
+  const fail = async () => ({ code: 1, stdout: "", stderr: "Unable to find application named 'Zed'\n" });
+  const r = await openWith({ open_with: "zed" }, "macos", fail);
+  assert.equal(r.view.message, "Could not open Zed: Unable to find application named 'Zed'");
+  assert.equal(r.view.failed, true);
+  H.exec = async () => ({ code: 0, stdout: "", stderr: "" });
+  await click(r.view, "tn-open");
+  assert.equal(r.view.message, null);
+  assert.equal(r.view.failed, false);
+  assert.equal((await openWith({}, "linux", async () => ({ code: 3, stdout: "", stderr: "" }))).view.message, "Could not open Obsidian: exit 3");
+  const missing = await openWith({ open_with: "custom", open_command: "no-such-program {path}" }, "macos", DEFAULTS.exec);
+  assert.match(missing.view.message, /^Could not run the open command: .*no-such-program/);
+  assert.equal((await openWith({ open_with: "vscode" }, "linux", async () => { throw new Error("code: not found"); })).view.message, "Could not open VS Code: code: not found");
+});
+
+test("open with: settings saved before the field keep props' choice until the next Save, which stores it", async () => {
+  const root = makeVault({ "ABC-1.md": "# one\n" }), old = { new_as: "note", allow_create: true, allow_edit: true, vault: root, new_in: "", template: "" };
+  H.spaces = [space("ABC-1")];
+  H.shared.set(settingsKey("/work/ABC-1"), { settings: old, legacy: null });
   const view = await mount();
-  const seen = [];
-  H.exec = async (cmd, args) => { seen.push(args.at(-1)); return { code: 1, stdout: "", stderr: "no handler" }; };
-  await click(view, "tn-obsidian");
-  assert.equal(seen[0], `obsidian://open?path=${encodeURIComponent(join(root, "ABC-1/a b&c#.md"))}`);
-  assert.match(view.message, /Could not open Obsidian: no handler/);
+  assert.equal(label(view, "tn-open"), "Obsidian ↗", "no field and no props: Obsidian");
+  H.props = { open_with: "zed" };
+  assert.equal(label(view, "tn-open"), "Zed ↗");
+  await click(view, "tn-settings-open");
+  assert.equal(view.form.app, "zed");
+  await click(view, "tn-app-custom");
+  view.form.inputs.open_command.set_value(" ed {path} ");
+  await click(view, "tn-settings-save");
+  assert.deepEqual(saved("/work/ABC-1"), { ...old, open_with: "custom", open_command: "ed {path}" });
+  assert.equal(label(view, "tn-open"), "Open ↗", "the saved value replaces props");
+  await click(view, "tn-settings-open");
+  await click(view, "tn-app-zed");
+  await click(view, "tn-settings-save");
+  assert.equal(saved("/work/ABC-1").open_command, "ed {path}", "the hidden command is kept");
+  await click(view, "tn-settings-open");
+  H.shared.set(settingsKey("/work/ABC-1"), { settings: { open_with: "vscode" }, legacy: null });
+  await click(view, "tn-settings-save");
+  assert.match(label(view, "tn-settings-stale-text"), /open with VS Code/);
+  assert.doesNotMatch(label(view, "tn-settings-stale-text"), /Command/);
+  H.shared.set(settingsKey("/work/ABC-1"), { settings: { open_with: "custom", open_command: "ed {path}" }, legacy: null });
+  await click(view, "tn-settings-save");
+  assert.match(label(view, "tn-settings-stale-text"), /Command ed \{path\}.*open with Custom/);
+});
+
+test("open with: old settings without the new fields equal shared ones that have them; another difference is still a conflict", async () => {
+  const root = makeVault({ "ABC-1.md": "# one\n" }), old = { new_as: "note", allow_create: true, allow_edit: true, vault: root, new_in: "", template: "" };
+  for (const [allow_edit, conflict] of [[true, false], [false, true]]) {
+    reset(); H.spaces = [space("ABC-1")];
+    localStorage.setItem("settings:/work/ABC-1", JSON.stringify(old));
+    H.shared.set(settingsKey("/work/ABC-1"), { settings: { ...old, allow_edit, open_with: "zed", open_command: "" }, legacy: null });
+    const view = await mount();
+    assert.equal(Boolean(view.notice), conflict);
+    await click(view, "tn-settings-open");
+    assert.equal(Boolean(view.form.old), conflict, "the recovery button");
+  }
 });
 
 test("edit, save, view round trip; a clean switch needs no save", async () => {
@@ -1030,8 +1126,8 @@ test("header: the title's tooltip is the note's path with ~; actions carry toolt
   const view = await mount();
   render(view);
   assert.equal(UI.tooltips.get("tn-title"), `~${join(root, "Tickets/ABC-1/ABC-1-index.md").slice(H.home.length)}`);
-  for (const id of ["tn-mode", "tn-obsidian", "tn-settings-open"]) assert.ok(UI.tooltips.get(id), `${id} has a tooltip`);
-  assert.equal(UI.labels.get("tn-obsidian"), "Obsidian ↗");
+  for (const id of ["tn-mode", "tn-open", "tn-settings-open"]) assert.ok(UI.tooltips.get(id), `${id} has a tooltip`);
+  assert.equal(UI.labels.get("tn-open"), "Obsidian ↗");
 });
 
 test("header: below 360 px (after zoom) actions show icons only and keep their tooltips", async () => {
@@ -1042,14 +1138,14 @@ test("header: below 360 px (after zoom) actions show icons only and keep their t
   render(view);
   const resize = (width) => { UI.sizes.get("cx-linked-notes")({ width, height: 600 }, cx); UI.labels.clear(); UI.tooltips.clear(); render(view); };
   resize(359);
-  for (const id of ["tn-mode", "tn-obsidian", "tn-settings-open"]) {
+  for (const id of ["tn-mode", "tn-open", "tn-settings-open"]) {
     assert.ok(!UI.labels.has(id), `${id} has no label`);
     assert.ok(UI.tooltips.get(id), `${id} keeps its tooltip`);
   }
   H.zoom = 2; resize(700); // 350 px at zoom 2
-  assert.ok(!UI.labels.has("tn-obsidian"), "narrow after dividing by zoom");
+  assert.ok(!UI.labels.has("tn-open"), "narrow after dividing by zoom");
   H.zoom = 1; resize(360);
-  assert.equal(UI.labels.get("tn-obsidian"), "Obsidian ↗");
+  assert.equal(UI.labels.get("tn-open"), "Obsidian ↗");
   assert.equal(UI.labels.get("tn-settings-open"), "Settings");
 });
 
