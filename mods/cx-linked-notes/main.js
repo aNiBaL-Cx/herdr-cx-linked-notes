@@ -1,6 +1,6 @@
-import { View, div, svg } from "gpui-kit";
+import { View, div, svg, image } from "gpui-kit";
 import { v_flex, h_flex, TextView, Editor, EditorState, InputState, Input } from "gpui-base";
-import { spaces, panes, run, exec, readTextFile, writeTextFile, watchFolder, theme, settings, props, home, checking, focused, shared, setShared } from "herdr";
+import { spaces, panes, run, exec, readTextFile, writeTextFile, watchFolder, theme, settings, props, home, appHome, checking, focused, shared, setShared } from "herdr";
 
 // CX Linked Notes: the Markdown notes linked to the active space by name, from a notes folder: every .md
 // under a folder named after it, plus notes named after it anywhere else in the folder. Viewed as
@@ -25,6 +25,10 @@ import { spaces, panes, run, exec, readTextFile, writeTextFile, watchFolder, the
 // Creating and editing notes are off unless allow_create / allow_edit is true: Obsidian may write the
 // same file at the same time.
 //
+// Images: TextView.markdown draws none, and image() only reads paths under Herdr's own folder. So the note is
+// split around its images, and each image found in the notes folder gets a symlink in IMAGES. Remote images
+// are never fetched: they become links.
+//
 // Unsaved edits never vanish: saves are compare-and-swap (writeTextFile's expected text), navigation
 // waits for a clean save, a context change waits while an editor, a conflict or the settings form
 // is open (Switch moves on after saving), and an edit the panel must drop (pane close) is kept as a
@@ -39,6 +43,15 @@ const tilde = (path) => (path === home() || path.startsWith(`${home()}/`) ? `~${
 // Herdr's shipped workspace-chrome mod carries these Lucide icons.
 const icon = (name, size = 13) => svg(`mods/workspace-chrome/${name}.svg`).size(size).flex_none();
 
+// Image types shown. Obsidian's other two are refused: Herdr 0.1.21 draws nothing for AVIF, and an SVG can
+// make it read any file by absolute path.
+const DRAWN = ["png", "jpg", "jpeg", "gif", "webp", "bmp"], REFUSED = ["avif", "svg"];
+const IMAGES = "data/cx-linked-notes/images"; // under appHome()
+const MAX_PICTURES = 50, OVER = `Image not shown, over ${MAX_PICTURES} in this note`; // the body is not virtualised
+const IMAGE_FILE = new RegExp(`\\.(${DRAWN.join("|")})$`, "i"), LINK_NAME = new RegExp(`^\\d+-\\d+-\\d+\\.(${DRAWN.join("|")})$`, "i");
+const MAX_IMAGE = 20 * 1024 * 1024;
+const PRUNE = "\\( -name .git -o -name .trash -o -name .obsidian \\) -prune -o -type f";
+
 // $1 vault ("" = the nearest notes/ above $2), $2 space folder. Prints the vault's physical path, then
 // every .md under it, each NUL-terminated. Never follows symlinks inside the vault. Names are matched
 // in JS, so nothing from the space reaches the shell source. Exit 3: no notes/ above $2; 4: no vault;
@@ -52,7 +65,27 @@ if [ -z "$v" ]; then
 fi
 v=$(cd -P -- "$v" 2>/dev/null && pwd) || exit 4
 printf '%s\\0' "$v"
-find "$v" \\( -name .git -o -name .trash -o -name .obsidian \\) -prune -o -type f -name '*.md' -print0 || exit 5
+find "$v" ${PRUNE} -name '*.md' -print0 || exit 5
+`;
+
+// $1 notes folder. Prints every image under it, NUL-terminated, with FIND's rules.
+const FIND_IMAGES = `find "$1" ${PRUNE} \\( ${DRAWN.map((e) => `-iname '*.${e}'`).join(" -o ")} \\) -print0`;
+
+// $1 IMAGES, $2 largest size in bytes, then image paths. Prints one line for each: the name of its symlink in
+// $1, or "big" or "gone". The name holds checksums of the path and of the content: Herdr may keep an image it
+// loaded from a path, so a changed image needs a new one. Links over 30 days old go; an open note makes its own again.
+const LINK = `
+mkdir -p -- "$1" && cd -- "$1" || exit 3
+max=$2; shift 2
+find . -type l -mtime +30 -exec rm -f {} +
+for p; do
+  n=$(wc -c 2>/dev/null < "$p") || { echo gone; continue; }
+  [ "$n" -le "$max" ] || { echo big; continue; }
+  a=$(printf %s "$p" | cksum); b=$(cksum < "$p") || { echo gone; continue; }
+  l=\${a%% *}-\${b%% *}-$((n)).\${p##*.}
+  [ -L "$l" ] || ln -s -- "$p" "$l" 2>/dev/null || [ -L "$l" ] || exit 4
+  echo "$l"
+done
 `;
 
 // Settings the panel can edit, with what an empty field means.
@@ -231,6 +264,113 @@ export function fill(template, title, now = new Date()) {
 
 export const frontmatter = /^---\r?\n[\s\S]*?\r?\n---[ \t]*(?:\r?\n|$)/;
 
+// Code spans and escapes first, so an image inside one stays text; then ![[name|…]] and ![alt](dest "title").
+const IMAGE = /\\.|(`+)(?!`).*?[^`]\1(?!`)|!\[\[([^\]|]+)((?:\|[^\]|]*)*)\]\]|!\[((?:\\.|[^\]\\])*)\]\(\s*(<[^>]*>|[^\s()]*(?:\([^\s()]*\)[^\s()]*)*)(?:\s+(?:"[^"]*"|'[^']*'))?\s*\)/g;
+const SCHEME = /^[a-z][a-z0-9+.-]+:/i;
+const decode = (s) => { try { return decodeURIComponent(s); } catch { return s; } };
+const escape = (s) => s.replace(/[\\`*_{}[\]<>()#+!|~$]/g, "\\$&");
+
+// An image match of IMAGE: {target, label, remote, w}, or null for anything else (code, ![[a note]]).
+function picture([, , wiki, pipes, alt, dest]) {
+  if (wiki === undefined && dest === undefined) return null;
+  const parts = (wiki === undefined ? alt : pipes.slice(1)).split("|").map((x) => x.replace(/\\$/, "").trim());
+  const size = parts.at(-1).match(/^(\d+)(?:x\d+)?$/);
+  if (size) parts.pop();
+  let target = wiki === undefined ? dest.replace(/^<|>$/g, "") : wiki.replace(/\\$/, "").trim();
+  const remote = wiki === undefined && SCHEME.test(target) && !/^file:/i.test(target);
+  if (!remote) target = wiki === undefined ? decode(target.replace(/^file:\/\/(localhost)?/i, "").replace(/[?#].*/, "")) : target.replace(/#.*/, "");
+  if (wiki !== undefined && ![...DRAWN, ...REFUSED].includes(target.split(".").pop().toLowerCase())) return null;
+  const name = /^data:/i.test(target) ? "embedded image" : target.split("/").pop() || target;
+  return { target, remote, label: (parts.filter(Boolean).join(" ") || name).replace(/[\u0000-\u001f\u007f]/g, "?"), w: size ? Number(size[1]) : null };
+}
+
+// The note as a list of Markdown strings and pictures {src, label, w}. `images` maps a target to {src} or
+// {error}; a target it lacks is still loading. An image alone on its line becomes a picture there. Within text, a
+// list, a quote or a table its label stays, and the picture goes below, at the next line where a new TextView
+// reads the rest the same: after a blank line, at a heading or at a list item, none of them indented. Each text
+// starts with the note's link definitions ([ref]: url), which show nothing.
+export function blocks(text, images = new Map()) {
+  if (!text.includes("![")) return [text];
+  let count = 0;
+  const out = [], defs = []; let lines = [], held = [], fence = null, list = false, blank = true;
+  const flush = () => { if (lines.some((l) => l.trim())) out.push(lines.join("\n")); out.push(...held); lines = []; held = []; };
+  for (const line of text.split("\n")) {
+    const mark = line.match(/^[ \t>]*(?:(?:[-*+]|\d+[.)])[ \t]+)*(`{3,}|~{3,})([^]*)$/), item = /^(?:[-*+]|\d+[.)])\s/.test(line);
+    if (held.length && !fence && /^\S/.test(line) && (blank || item || /^#{1,6}\s/.test(line))) flush();
+    if (fence) { if (mark?.[1].startsWith(fence) && !mark[2].trim()) fence = null; lines.push(line); blank = false; continue; }
+    if (mark && !(mark[1][0] === "`" && mark[2].includes("`"))) { fence = mark[1]; lines.push(line); blank = false; continue; }
+    if (/^ {0,3}\[[^\]^][^\]]*\]:\s*\S/.test(line)) defs.push(line);
+    if (/^\S/.test(line)) list = item || (list && !blank);
+    blank = !line.trim();
+    // Over 10,000 characters a line stays as it is: IMAGE can take quadratic time.
+    if (!line.includes("![") || line.length > 10_000 || (!list && /^(?: {4}|\t)/.test(line))) { lines.push(line); continue; }
+    const found = [];
+    const kept = line.replace(IMAGE, (...m) => {
+      const p = picture(/** @type {any} */ (m));
+      if (!p) return m[0];
+      if (p.remote) return /^https?:/i.test(p.target) ? `[${escape(p.label)} ↗](<${p.target.replace(/[<>]/g, encodeURIComponent)}>)` : `*Image not shown: ${escape(p.label)}*`;
+      const at = images.get(p.target);
+      if (at?.error) return `*${at.error}: ${escape(p.label)}*`;
+      if (at && ++count > MAX_PICTURES) return `*${OVER}: ${escape(p.label)}*`;
+      if (at) found.push({ src: at.src, label: p.label, w: p.w });
+      return at && /^\S/.test(line) ? `\0${escape(p.label)}\0` : escape(p.label);
+    });
+    held.push(...found);
+    if (found.length && /^\S/.test(line) && !kept.replace(/\0[^\0]*\0/g, "").trim()) { flush(); blank = true; list = false; }
+    else lines.push(kept.replaceAll("\0", ""));
+  }
+  flush();
+  return defs.length && out.length > 1 ? out.map((b) => (typeof b === "string" ? `${defs.join("\n")}\n\n${b}` : b)) : out;
+}
+
+// The local images a note asks for.
+export function targets(text) {
+  const found = new Set();
+  blocks(text, /** @type {any} */ ({ get: (target) => { found.add(target); } }));
+  return [...found];
+}
+
+// The vault's image a target means, or undefined. Only a path `find` listed can come back, so nothing outside
+// the vault. Like Obsidian: the note's folder, the vault's root, the attachment folder (./x: beside the note),
+// then any image with that name or path ending, the note's folder first, then the shortest path.
+export function resolveImage(target, note, root, attachments, files) {
+  const fold = (s) => s.normalize("NFC").toLowerCase(), by = new Map(files.map((f) => [fold(f), f]));
+  const dir = note.slice(0, note.lastIndexOf("/"));
+  const join = (...parts) => { const o = []; for (const s of parts.join("/").split("/")) { if (s === "..") o.pop(); else if (s && s !== ".") o.push(s); } return `/${o.join("/")}`; };
+  const folder = attachments?.startsWith("./") ? join(dir, attachments) : join(root, attachments ?? "");
+  for (const p of [...(target.startsWith("/") ? [join(target)] : [join(dir, target)]), join(root, target), join(folder, target)]) {
+    const hit = by.get(fold(p));
+    if (hit) return hit;
+  }
+  const end = fold(join(target)), near = (f) => (f.startsWith(`${dir}/`) ? 0 : 1);
+  return files.filter((f) => fold(f).endsWith(end)).sort((a, b) => near(a) - near(b) || a.length - b.length || a.localeCompare(b))[0];
+}
+
+// target -> {src} (a path for image()) or {error} for the images `text` asks for.
+export async function findImages(text, note, root) {
+  const wanted = targets(text), images = new Map();
+  if (!wanted.length) return images;
+  const r = await exec("sh", ["-c", FIND_IMAGES, "sh", root], { cwd: home() });
+  const files = r.stdout.split("\0").slice(0, -1);
+  const app = parse(await readTextFile(`${root}/.obsidian/app.json`).catch(() => null));
+  const attachments = typeof app?.attachmentFolderPath === "string" ? app.attachmentFolderPath : null;
+  const paths = new Map();
+  for (const t of wanted) {
+    const path = resolveImage(t, note, root, attachments, files);
+    if (path && paths.size >= MAX_PICTURES) images.set(t, { error: OVER });
+    else if (path) paths.set(t, path);
+    else images.set(t, { error: REFUSED.includes(t.split(".").pop().toLowerCase()) ? "Image type not supported" : "Image not found" });
+  }
+  if (!paths.size) return images;
+  const links = await exec("sh", ["-c", LINK, "sh", `${appHome()}/${IMAGES}`, String(MAX_IMAGE), ...paths.values()], { cwd: home() });
+  const names = links.stdout.split("\n");
+  [...paths.keys()].forEach((t, i) => {
+    const name = links.code ? "" : names[i];
+    images.set(t, name === "big" ? { error: "Image over 20 MB" } : name === "gone" ? { error: "Image not found" } : LINK_NAME.test(name) ? { src: `${IMAGES}/${name}` } : { error: "Could not load image" });
+  });
+  return images;
+}
+
 const drafts = {
   key: (path) => `draft:${path}`,
   get(path) { try { return JSON.parse(localStorage.getItem(this.key(path))); } catch { return null; } },
@@ -339,7 +479,7 @@ export default class LinkedNotes extends View {
     this.title(); // after an await: the pane isn't listed yet while init runs
     this.failed = Boolean(found.error);
     this.message = found.error ?? (found.files.length ? null : `No notes for ${t.names.join(" or ")} in ${tilde(found.root)}`);
-    this.files = found.files ?? [];
+    this.files = found.files ?? []; this.root = found.root;
     this.offer = found.error || this.files.length ? null : { root: found.root, name: t.names[0], project: t.project };
     this.warning = found.incomplete ? `Search incomplete: ${found.incomplete}` : null;
     cx.notify();
@@ -412,12 +552,23 @@ export default class LinkedNotes extends View {
       this.message = `Could not read ${path.split("/").pop()}: ${text === null ? "the file is gone" : errorText(text)}`;
       return cx.notify();
     }
-    const doc = this.doc = { path, base: text, editor: null, saving: null, conflict: null, changed: false, recovered: false };
+    const doc = this.doc = { root: this.root, path, base: text, editor: null, saving: null, conflict: null, changed: false, recovered: false, images: new Map() };
     this.message = null; this.failed = false;
     const draft = drafts.get(path);
     if (draft?.value === text) drafts.drop(path);
     else if (draft) { doc.base = draft.base; doc.recovered = true; this.edit(doc, draft.value, false); }
     this.follow(doc, op, cx);
+    cx.notify();
+    await this.pictures(doc, cx);
+  }
+
+  // Finds the shown note's images again; the note shows meanwhile. A newer call wins.
+  async pictures(doc, cx) {
+    if (doc.editor) return;
+    const run = doc.run = (doc.run ?? 0) + 1;
+    const images = await findImages(doc.base.replace(frontmatter, ""), doc.path, doc.root).catch(() => null);
+    if (!images || doc !== this.doc || run !== doc.run) return;
+    doc.images = images;
     cx.notify();
   }
 
@@ -481,7 +632,10 @@ export default class LinkedNotes extends View {
         try { changed = await watch; } catch { await cx.sleep(5000); continue; }
         if (op !== this.op) return;
         if (!changed.length) await cx.sleep(1000);
+        const before = doc.base;
         await this.refresh(doc, op, cx);
+        // Not awaited: the next watch must start at once, or it misses the last save of a burst.
+        if (doc.base !== before || changed.some((p) => p === dir || IMAGE_FILE.test(p))) cx.spawn((cx) => this.pictures(doc, cx));
       }
     });
   }
@@ -508,7 +662,7 @@ export default class LinkedNotes extends View {
 
   async view(cx) {
     const doc = this.doc;
-    if ((await this.settle(cx)) && doc === this.doc && doc.editor) { doc.editor.release(); doc.editor = null; }
+    if ((await this.settle(cx)) && doc === this.doc && doc.editor) { doc.editor.release(); doc.editor = null; cx.notify(); await this.pictures(doc, cx); }
   }
 
   async obsidian() {
@@ -625,6 +779,14 @@ export default class LinkedNotes extends View {
         .when(Boolean(detail), (el) => el.child(div().id(`tn-note-${i}-detail`).text_color(t.dim).child(detail))));
   }
 
+  // The formatted note: its blocks are computed once per text and images, not on every render.
+  body(doc) {
+    if (doc.shown?.base !== doc.base || doc.shown.images !== doc.images)
+      doc.shown = { base: doc.base, images: doc.images, blocks: blocks(doc.base.replace(frontmatter, ""), doc.images) };
+    return doc.shown.blocks.map((b, i) => (typeof b === "string" ? TextView.markdown(i ? `tn-md-${i}` : "tn-md", b).selectable(true)
+      : h_flex().id(`tn-image-${i}`).flex_none().py(6).tooltip(b.label).child(image(b.src).max_w_full().when(Boolean(b.w), (el) => el.w(b.w)))));
+  }
+
   // [text, offers Discard (and Overwrite on a conflict)] for the shown document, or null.
   status(doc) {
     if (!doc) return null;
@@ -686,7 +848,7 @@ export default class LinkedNotes extends View {
         .when(doc?.conflict === "changed", (el) => el.child(this.button("tn-overwrite", "Overwrite", t, (cx) => this.overwrite(cx))))
         .when(Boolean(status?.[1]), (el) => el.child(this.button("tn-discard", "Discard edit", t, (cx) => this.discard(cx), "x")))))
       .when(Boolean(doc) && !editing && !this.form, (el) => el.child(v_flex().id("tn-body").flex_1().min_h(0).overflow_y_scrollbar().p(14)
-        .child(TextView.markdown("tn-md", doc.base.replace(frontmatter, "")).selectable(true))))
+        .children(this.body(doc))))
       .when(editing && !this.form, (el) => el.child(Editor.new(doc.editor).font_family(/** @type {string} */ (settings().font_family)).text_size(13).flex_1().min_h(0)));
   }
 }

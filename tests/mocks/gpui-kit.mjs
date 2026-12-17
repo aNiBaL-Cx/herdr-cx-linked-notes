@@ -23,4 +23,6 @@ export function element() {
 
 export const div = () => element();
 export const svg = () => element();
+export const image = (path) => { image.shown.push(path); return element(); };
+image.shown = [];
 export class View {}

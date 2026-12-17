@@ -13,6 +13,7 @@ A [Herdr](https://herdr.dev) desktop mod that shows the Markdown notes linked to
 - **Automatic linking.** The panel follows the focused terminal: it takes a name from the terminal's folder, its branch or the space (an ID such as `ABC-123`, the worktree folder or the branch) and finds the notes with that name.
 - **Every related note.** It lists every `.md` in a folder with that name, plus notes named after it elsewhere in the notes folder, as one-click tabs.
 - **Preview and editing.** Notes show as formatted Markdown, and a built-in Markdown editor edits them in place, once you allow it.
+- **Images.** Images from the notes folder show in the formatted note, as Obsidian embeds (`![[shot.png]]`) or standard Markdown. Remote images are never downloaded: they show as links.
 - **Safe saving.** Saves never overwrite changes made elsewhere, and unsaved edits are never dropped.
 - **Create a missing note.** Once you allow it, with no notes yet, one click creates `<name>.md`, `<name>/index.md` or `<name>/<name>-index.md` from your template.
 - **Live updates.** Notes reload when another program changes them.
@@ -36,7 +37,7 @@ To install by hand:
 2. Merge the binding in `keys.json` into `~/.config/herdr-app/keys.json`. It binds `cmd-shift-o`; change the key if you use it for something else.
 3. In a space, press `cmd-shift-o`.
 
-To remove the mod, see [Uninstall](#uninstall). Tested with Herdr 0.1.20.
+To remove the mod, see [Uninstall](#uninstall). Tested with Herdr 0.1.20; images with 0.1.21.
 
 ## Configuration
 
@@ -129,6 +130,20 @@ It then lists, from anywhere in the notes folder:
 
 Names match exactly, so `ABC-12` never shows `ABC-123` notes. `<name>-index.md` or `<name>/index.md` comes first, then the rest of that folder, then notes found elsewhere. Folders named `.git`, `.trash` or `.obsidian` are skipped at any depth. Symlinks inside the notes folder are not followed, so every note shown lives inside it.
 
+## Images
+
+![A note with two images, a missing image and a remote one](docs/images.png)
+
+The formatted note shows PNG, JPEG, GIF, WebP and BMP images that are inside the notes folder:
+
+- **Syntax.** `![[shot.png]]`, `![[shot.png|300]]` (300 px wide), `![alt](path/shot.png)` and `![alt|300](path/shot.png)`. An image never gets wider than the panel.
+- **Where it looks.** The note's folder, the notes folder, Obsidian's attachment folder (`attachmentFolderPath` in `.obsidian/app.json`), then any image with that name. If several match, one under the note's folder wins, then the shortest path.
+- **Placement.** An image alone on its line shows there. An image inside text, a list or a table leaves its name in place, and the picture shows below that paragraph, list item or table.
+- **Remote images** (`https://…`) are never fetched. They show as a link that opens in your browser when you click it.
+- **Anything else** shows a short text: an image that is missing, outside the notes folder, over 20 MB, or an SVG or AVIF file. A note shows at most 50 images.
+
+Herdr only draws images from its own folder, so the panel keeps symlinks to the images it has shown in `~/.config/herdr-app/data/cx-linked-notes/images/`. It copies no image. The links hold the full paths of your images, which matters if you sync or publish that folder. Links older than 30 days are removed the next time a note with images opens, and you can delete the folder at any time.
+
 ## Editing and saving
 
 ![A note in the Markdown editor](docs/editor.png)
@@ -151,6 +166,11 @@ Names match exactly, so `ABC-12` never shows `ABC-123` notes. `<name>-index.md` 
 ## Known limitations
 
 - Notes larger than 1 MiB can't be opened: Herdr's file API refuses them, and the panel says so.
+- Images written as HTML (`<img>`) or in reference style (`![alt][ref]`) leave a blank space, as does a damaged image file. A HEIC file shows as missing.
+- An HTML block such as `<details>` is cut in two when it holds an image and a blank line.
+- Opening or changing a note reads all its images again, to notice changed ones.
+- An image changed outside the note's folder shows its new version the next time the note loads.
+- Selected text stops at a picture: you can't select across it.
 - Spaces on remote machines are not supported: the panel says so and shows no local notes.
 - Notes are linked by file and folder name only, not by links, tags or frontmatter.
 - The YAML frontmatter is hidden in the formatted view and shown in the editor.
@@ -164,10 +184,11 @@ Names match exactly, so `ABC-12` never shows `ABC-123` notes. `<name>-index.md` 
 1. Run `./install.sh --uninstall`. It removes the link only if it points to this repository. A copied folder is yours to delete.
 2. Remove the `cmd-shift-o` binding for `cx-linked-notes` from `~/.config/herdr-app/keys.json`, and any layout block that uses the mod.
 3. Optional: with Herdr closed, delete the `cx-linked-notes.settings.v1:<repository folder>` keys from `~/.config/herdr-app/shared.json`. They hold the per-project settings.
-4. Optional: delete `~/.config/herdr-app/data/cx-linked-notes/`. It holds unsaved drafts, legacy settings and migration markers. Your notes are never touched.
+4. Optional: delete `~/.config/herdr-app/data/cx-linked-notes/`. It holds unsaved drafts, legacy settings, migration markers and the links to shown images. Your notes are never touched.
 
 ## Troubleshooting
 
+- **"Image not found":** the image must be inside the notes folder, and not behind a symlink.
 - **"No notes/ folder above this space":** set `vault` in Settings or in the key binding's `props`.
 - **"No task, ticket or branch name in this space":** name the space or the terminal's folder after an ID such as `ABC-123`, or switch to a feature branch. See [Note discovery](#note-discovery).
 - **No Edit or Create button:** both are off by default. Turn them on in Settings.
