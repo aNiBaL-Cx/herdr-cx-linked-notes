@@ -1,6 +1,6 @@
 # CX Linked Notes
 
-A [Herdr](https://herdr.dev) desktop mod that shows the Markdown notes linked to your active workspace. Open a space for `ABC-123` or `feature/csv-export`, press `cmd-shift-o`, and the notes about it open in a pane beside your terminals. You can read them, edit them in place, or open them in Obsidian.
+A [Herdr](https://herdr.dev) desktop mod that shows the Markdown notes linked to your active workspace. Open a space for `ABC-123` or `feature/csv-export`, press `cmd-shift-o`, and the notes about it open in a pane beside your terminals. You can read them, edit them in place, or open them in Obsidian, Zed, VS Code or another app.
 
 ![CX Linked Notes: switching notes, a live reload from the terminal, the editor, Settings and the Create button](docs/demo.gif)
 
@@ -16,7 +16,7 @@ A [Herdr](https://herdr.dev) desktop mod that shows the Markdown notes linked to
 - **Safe saving.** Saves never overwrite changes made elsewhere, and unsaved edits are never dropped.
 - **Create a missing note.** Once you allow it, with no notes yet, one click creates `<name>.md`, `<name>/index.md` or `<name>/<name>-index.md` from your template.
 - **Live updates.** Notes reload when another program changes them.
-- **Optional Obsidian integration.** One click opens the note in Obsidian. Without Obsidian, everything else works the same.
+- **Open in the app you pick.** One click opens the note in Obsidian (the default), Zed, VS Code or with your own command. Without any of them, everything else works the same.
 - **Fits narrow panes.** Below 360 px the header buttons show icons only; hover any button, or the title, for what it does or the note's full path.
 
 ## Requirements
@@ -24,7 +24,7 @@ A [Herdr](https://herdr.dev) desktop mod that shows the Markdown notes linked to
 - The Herdr desktop app.
 - macOS or Linux, with `sh` and `find`. Both the BSD and the GNU versions work.
 - A folder of Markdown notes. Any folder works: an Obsidian vault, a folder in a repository, a synced folder.
-- Optional: Obsidian, for the **Obsidian ↗** button.
+- Optional: Obsidian, Zed, VS Code or another app, for the **↗** button.
 
 ## Installation
 
@@ -42,9 +42,9 @@ To remove the mod, see [Uninstall](#uninstall). Tested with Herdr 0.1.20.
 
 ![The Settings form](docs/settings.png)
 
-The easiest way: click **Settings** in the panel's header. It edits whether the panel may create and edit notes, the notes folder, where new notes go, the template, and the new note's file name. **Save** applies them at once; **Cancel** or `Escape` drops your changes. Settings are kept per project:
+The easiest way: click **Settings** in the panel's header. It edits whether the panel may create and edit notes, the app that opens them, the notes folder, where new notes go, the template, and the new note's file name. **Save** applies them at once; **Cancel** or `Escape` drops your changes. Settings are kept per project:
 
-- **How saved settings and `props` combine.** Before a project's first Save, every panel uses its own `props`. **Save** stores all six fields (`vault`, `new_in`, `template`, `new_as`, `allow_create`, `allow_edit`), including empty ones, and each saved field replaces the same `props` value. So after the first Save, no panel's `props` applies in that project any more, even a field you left empty: an empty `vault` means the nearest `notes/` folder, whatever `props.vault` says. To make a panel follow its `props` again, delete the project's key from `shared.json` while Herdr is closed. `props` still apply in every project without saved settings.
+- **How saved settings and `props` combine.** Before a project's first Save, every panel uses its own `props`. **Save** stores all eight fields (`vault`, `new_in`, `template`, `new_as`, `allow_create`, `allow_edit`, `open_with`, `open_command`), including empty ones, and each saved field replaces the same `props` value. So after the first Save, no panel's `props` applies in that project any more, even a field you left empty: an empty `vault` means the nearest `notes/` folder, whatever `props.vault` says. To make a panel follow its `props` again, delete the project's key from `shared.json` while Herdr is closed. `props` still apply in every project without saved settings. Settings saved before a field existed (`open_with` and `open_command` are newer) leave that field to `props` until the next Save.
 - A project is a git repository: the repository and all its worktrees share settings, wherever the worktrees live (`<repo>/.worktrees/`, `~/.herdr/worktrees/`, a sibling folder). A space folder git says is outside any repository is its own project. If `git` itself fails (not installed, an unsafe repository, an old git without `--path-format`), the panel uses `props` only, says so under the note, and **Settings** shows git's error; it asks again on the next space change or Settings click. Remote spaces have no settings (they are not supported).
 - Every Notes panel of a project sees the same settings, whatever its `props`. They are stored in Herdr's shared state (`~/.config/herdr-app/shared.json`, key `cx-linked-notes.settings.v1:<repository folder>`).
 - Between panels, the last save wins. A panel shows another panel's save the next time Herdr redraws it (when you focus it, or switch space or project), and the form always opens on the current value. A changed notes folder also shows within about a second. If another panel saved while your form was open, **Save** shows its settings and lets you **Reload form** or **Overwrite**.
@@ -60,7 +60,7 @@ Without `vault`, the panel uses the nearest folder named `notes` above the termi
 
 ### Creating and editing are off by default
 
-The panel only reads notes until you turn on **Create notes** (`allow_create`) and **Edit notes** (`allow_edit`) in **Settings**, or set them to `true` in `props`. They are off because Obsidian may write the same note at the same time. Saves never overwrite a change made elsewhere, but you then have to choose between the two versions.
+The panel only reads notes until you turn on **Create notes** (`allow_create`) and **Edit notes** (`allow_edit`) in **Settings**, or set them to `true` in `props`. They are off because Obsidian or another app may write the same note at the same time. Saves never overwrite a change made elsewhere, but you then have to choose between the two versions.
 
 ## Creating a note
 
@@ -144,9 +144,37 @@ Names match exactly, so `ABC-12` never shows `ABC-123` notes. `<name>-index.md` 
 - When another program changes the shown note, the panel reloads it, unless you have unsaved edits. With unsaved edits it keeps your text and warns you.
 - A save writes only if the file still holds the version you started from. If the file changed in the meantime, nothing is written. The panel then offers **Overwrite** (replace the file with your edit) or **Discard edit** (load the version on disk).
 
-## Obsidian integration
+## Opening the note in another app
 
-**Obsidian ↗** opens the shown note through an `obsidian://open?path=…` link, with `open` on macOS or `xdg-open` on Linux. It works when the notes folder is, or is inside, a vault Obsidian knows. If Obsidian isn't installed, the button shows an error and the rest of the panel is unaffected.
+![The header with the VS Code button](docs/open-with.png)
+
+The header's **↗** button opens the shown note in the app you pick under **Settings > Open with**, or with `open_with` in `props`. Its label follows the choice. A missing or unknown value means Obsidian.
+
+- **Obsidian** (`"obsidian"`, the default) uses an `obsidian://open?path=…` link, with `open` on macOS or `xdg-open` on Linux. The notes folder must be, or be inside, a vault Obsidian knows.
+- **Zed** (`"zed"`) runs `open -a Zed <note>` on macOS and `zed <note>` on Linux. Some Linux packages name the program `zeditor`: use a custom command there.
+- **VS Code** (`"vscode"`) runs `open -a "Visual Studio Code" <note>` on macOS and `code <note>` on Linux.
+- **Custom** (`"custom"`) runs your own command, from the **Command** field or `open_command`. The button then reads **Open ↗**.
+
+If the app is missing or the command fails, the panel shows the error and everything else keeps working. Editing the note there while the panel's editor has unsaved changes follows [External changes and conflicts](#external-changes-and-conflicts).
+
+### Custom command
+
+```json
+"props": { "open_with": "custom", "open_command": "open -a \"Zed Preview\" {path}" }
+```
+
+- `{path}` becomes the note's full path, always as part of one argument. It is required.
+- Spaces separate words. `"…"` or `'…'` keeps a word with spaces together. A leading `~` means your home folder.
+- No shell runs, so variables, globs, pipes and `\` escapes don't work.
+- An app's command-line tool may not be on the `PATH` Herdr has. On macOS prefer `open -a <App> {path}` (`open -a Cursor {path}`, `open -a "Visual Studio Code - Insiders" {path}`); elsewhere, give the program's full path.
+- Herdr stops a command that runs longer than 30 seconds. Use a launcher that returns, such as `open -a`, not a program that stays in the foreground until you close it.
+
+### Reading mode in Zed and VS Code
+
+The panel itself is the reading view. Neither Zed (1.33) nor VS Code (1.150) has a command-line option or link that opens one file in its Markdown preview, so the button opens the note the way the app is set up to open Markdown files. Both apps have a setting that opens **every** Markdown file in the preview. The mod never changes it; add it yourself if you want it:
+
+- Zed, in `settings.json` (as Zed 1.33 documents it): `"markdown_preview": { "open_markdown_files_in_preview": true }`
+- VS Code, in `settings.json`: `"workbench.editorAssociations": { "*.md": "vscode.markdown.preview.editor" }`
 
 ## Known limitations
 
@@ -172,7 +200,7 @@ Names match exactly, so `ABC-12` never shows `ABC-123` notes. `<name>-index.md` 
 - **"No task, ticket or branch name in this space":** name the space or the terminal's folder after an ID such as `ABC-123`, or switch to a feature branch. See [Note discovery](#note-discovery).
 - **No Edit or Create button:** both are off by default. Turn them on in Settings.
 - **"Not saved: this note changed on disk":** another program wrote the note. Choose **Overwrite** or **Discard edit**.
-- **The Obsidian button shows an error:** Obsidian must be installed, and the notes folder must be inside a vault it knows.
+- **The ↗ button shows an error:** the app picked under **Settings > Open with** must be installed. For Obsidian, the notes folder must also be inside a vault it knows. For a custom command, see [Custom command](#custom-command).
 - **The key does nothing:** another binding may use `cmd-shift-o`, or `keys.json` has a syntax error. Run `herdr-app check` on the mod folder.
 
 ## Development
