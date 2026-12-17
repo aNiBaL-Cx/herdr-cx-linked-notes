@@ -7,13 +7,13 @@
 import { test, beforeEach, afterEach } from "node:test";
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
-import { mkdtempSync, mkdirSync, writeFileSync, readFileSync, symlinkSync, realpathSync, chmodSync, existsSync } from "node:fs";
+import { mkdtempSync, mkdirSync, writeFileSync, readFileSync, symlinkSync, truncateSync, realpathSync, chmodSync, existsSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, dirname } from "node:path";
 import { H, reset } from "herdr";
-import { UI } from "gpui-kit";
+import { UI, image } from "gpui-kit";
 import { editors, TextView } from "gpui-base";
-import LinkedNotes, { findNotes, match, subject, resolve, frontmatter, identity, settingsKey } from "../mods/cx-linked-notes/main.js";
+import LinkedNotes, { findNotes, match, subject, resolve, frontmatter, identity, settingsKey, blocks, targets, resolveImage, findImages } from "../mods/cx-linked-notes/main.js";
 
 // The settings saved in shared state for project `id`.
 const saved = (id) => H.shared.get(settingsKey(id))?.settings;
@@ -1306,4 +1306,141 @@ test("editors are released when leaving them: switching notes, View and Discard"
   await click(view, "tn-discard");
   assert.ok(e.released, "Discard releases the editor");
   assert.equal(view.doc.base, "theirs");
+});
+
+// --- images -----------------------------------------------------------------------------------
+
+const PNG = Buffer.from("iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg==", "base64");
+const shot = new Map([["a.png", { src: "A" }], ["b.png", { src: "B" }]]);
+const pic = (src, label = `${src.toLowerCase()}.png`, w = null) => ({ src, label, w }), A = pic("A"), B = pic("B");
+
+test("images: a note without images, or with them only in code, stays one untouched text", () => {
+  for (const text of ["# Title\n\ntext", "```md\n![[a.png]]\n```", "```md\r\n![[a.png]]\r\n```\r\n", "~~~\n```\n![[a.png]]\n~~~", "use `![[a.png]]` here", "text\n\n    ![[a.png]]", "\\![a](a.png)", "![[other note]]", "- x\n  ```\n  ![[a.png]]\n  ```"])
+    assert.deepEqual(blocks(text, shot), [text]);
+});
+
+test("images: one alone on its line becomes a picture in place, with Obsidian's sizes", () => {
+  assert.deepEqual(blocks("one\n![[a.png]]\ntwo", shot), ["one", A, "two"]);
+  assert.deepEqual(blocks("![x](a.png)", shot), [pic("A", "x")]);
+  assert.deepEqual(blocks("![[a.png|300]]\n![[b.png|Alt|20x10]]\n![Alt|40](<a.png> \"title\")", shot),
+    [pic("A", "a.png", 300), pic("B", "Alt", 20), pic("A", "Alt", 40)]);
+});
+
+test("images: within text, lists and tables the label stays and the picture goes below, never splitting the block", () => {
+  assert.deepEqual(blocks("see ![the _form_](a.png) now\nmore\n\nnext", shot), ["see the \\_form\\_ now\nmore\n", pic("A", "the _form_"), "next"]);
+  assert.deepEqual(blocks("- one ![[a.png]]\n  - sub\n\n  para\n- two\n  ![[b.png]]", shot), ["- one a.png\n  - sub\n\n  para", A, "- two\n  b.png", B]);
+  assert.deepEqual(blocks("| a | b |\n|---|---|\n| ![[a.png\\|50]] | x |\n| y | z |\n# H", shot),
+    ["| a | b |\n|---|---|\n| a.png | x |\n| y | z |", pic("A", "a.png", 50), "# H"]);
+});
+
+test("images: remote ones become links, embedded, missing and loading ones become text", () => {
+  assert.deepEqual(blocks("![logo](https://example.com/a(1).png?x=1)", shot), ["[logo ↗](<https://example.com/a(1).png?x=1>)"]);
+  assert.deepEqual(blocks("![](data:image/png;base64,AAAA)", shot), ["*Image not shown: embedded image*"]);
+  assert.deepEqual(blocks("![[c.png]]", new Map([["c.png", { error: "Image not found" }]])), ["*Image not found: c.png*"]);
+  assert.deepEqual(blocks("![[a.png]]"), ["a.png"]);
+  assert.deepEqual(targets("![](https://example.com/a.png) ![[a.png]] ![x](my%20b.png) `![[c.png]]`"), ["a.png", "my b.png"]);
+});
+
+test("images: link definitions reach every piece of text, footnotes and fenced ones do not", () => {
+  assert.deepEqual(blocks("[docs][d]\n\n![[a.png]]\n\nmore\n\n[d]: https://example.com\n[^1]: foot\n```\n[x]: y\n```", shot),
+    ["[d]: https://example.com\n\n[docs][d]\n", A, "[d]: https://example.com\n\n\nmore\n\n[d]: https://example.com\n[^1]: foot\n```\n[x]: y\n```"]);
+});
+
+test("images: a very long line stays as it is and costs nothing", () => {
+  const line = "![".repeat(20_000), start = Date.now();
+  assert.deepEqual(blocks(line, shot), [line]);
+  assert.ok(Date.now() - start < 500);
+});
+
+test("images: the folder is watched again while the image search still runs", async () => {
+  const root = makeVault({ "ABC-1.md": "![[a.png]]", "a.png": PNG });
+  H.appHome = makeVault({}, "app"); H.spaces = [space("ABC-1")]; H.props = { vault: root };
+  const view = await mount();
+  await until(() => view.doc.images.size, "first search");
+  const exec = H.exec, n = H.watches.length, gate = deferred();
+  H.exec = async (...a) => { await gate.promise; return exec(...a); };
+  H.watches.at(-1).fire([join(root, "a.png")]);
+  await until(() => H.watches.length > n, "the next watch");
+  gate.resolve();
+  await settle();
+});
+
+test("images: names resolve like Obsidian's and never leave the vault", () => {
+  const files = ["/v/n/a.png", "/v/a.png", "/v/att/b.png", "/v/deep/er/b.png", "/v/deep/c.png", "/v/zz/deep/c.png", "/v/n/caf\u0065\u0301.png"];
+  const at = (t, att = null) => resolveImage(t, "/v/n/note.md", "/v", att, files);
+  assert.equal(at("a.png"), "/v/n/a.png");
+  assert.equal(at("../a.png"), "/v/a.png");
+  assert.equal(at("/a.png"), "/v/a.png");
+  assert.equal(at("/v/att/b.png"), "/v/att/b.png");
+  assert.equal(at("b.png"), "/v/att/b.png");
+  assert.equal(at("b.png", "deep/er"), "/v/deep/er/b.png");
+  assert.equal(at("C.PNG"), "/v/deep/c.png");
+  assert.equal(at("caf\u00e9.png"), "/v/n/caf\u0065\u0301.png");
+  for (const t of ["../../etc/x.png", "/etc/x.png", "er.png", ""]) assert.equal(at(t), undefined);
+});
+
+test("images: found ones are linked under Herdr's folder, a changed one under a new name; outside, large and unsupported ones are not", async () => {
+  const root = makeVault({ "n/note.md": "", ".obsidian/app.json": '{"attachmentFolderPath":"att"}', "att/it's $(x) é.png": PNG, "att/big.png": "", ".trash/t.png": PNG, "x.avif": "" });
+  const outside = makeVault({ "secret.png": PNG }, "outside");
+  symlinkSync(join(outside, "secret.png"), join(root, "n/secret.png"));
+  truncateSync(join(root, "att/big.png"), 20 * 1024 * 1024 + 1);
+  H.appHome = makeVault({}, "app");
+  const text = "![[it's $(x) é.png]] ![[big.png]] ![[secret.png]] ![[t.png]] ![[x.avif]] ![](../../outside/secret.png)";
+  const go = () => findImages(text, join(root, "n/note.md"), root);
+  const first = await go();
+  assert.deepEqual(targets(text).map((t) => first.get(t).error), [undefined, "Image over 20 MB", "Image not found", "Image not found", "Image type not supported", "Image not found"]);
+  const src = first.get("it's $(x) é.png").src;
+  assert.deepEqual(readFileSync(join(H.appHome, src)), PNG);
+  assert.equal((await go()).get("it's $(x) é.png").src, src);
+  writeFileSync(join(root, "att/it's $(x) é.png"), "changed");
+  const second = (await go()).get("it's $(x) é.png").src;
+  assert.notEqual(second, src);
+  assert.equal(readFileSync(join(H.appHome, second), "utf8"), "changed");
+});
+
+test("images: image() only gets a link name the mod built, whatever the note asks for", async () => {
+  const root = makeVault({ "n/note.md": "", "n/ok.png": PNG, "n/evil.svg": "<svg/>", "n/a\nb'\".png": PNG });
+  const outside = join(makeVault({ "x.png": PNG }, "outside"), "x.png");
+  H.appHome = makeVault({}, "app");
+  const bad = ["http://h/ok.png", "HTTP://h/ok.png", "//h/ok.gif", "data:image/png;base64,AA", "smb://h/ok.png", `file://${outside}`, outside, "../../x.png", "evil.svg"];
+  for (const t of bad) {
+    const text = `![](${t})\n\n![[${t}]]`, shown = blocks(text, await findImages(text, join(root, "n/note.md"), root));
+    assert.ok(shown.every((b) => typeof b === "string"), `${t}: ${JSON.stringify(shown)}`);
+  }
+  const good = `![](ok.png) ![](a%0Ab'%22.png) ![](file://${encodeURI(root)}/n/ok.png)`;
+  const shown = blocks(good, await findImages(good, join(root, "n/note.md"), root));
+  assert.equal(shown.length, 3);
+  for (const b of shown) assert.match(b.src, /^data\/cx-linked-notes\/images\/\d+-\d+-\d+\.png$/);
+  assert.equal(shown[1].label, "a?b'\".png");
+});
+
+test("images: at most 50 show in a note", () => {
+  const shown = blocks("![[a.png]]\n".repeat(52), shot);
+  assert.equal(shown.filter((b) => b.src).length, 50);
+  assert.match(shown.at(-1), /over 50 in this note: a\.png\*$/m);
+});
+
+test("images: at most 50 different ones are linked", async () => {
+  const names = Array.from({ length: 52 }, (_, i) => `i${i}.png`);
+  const root = makeVault(Object.fromEntries([["n.md", ""], ...names.map((n) => [n, PNG])]));
+  H.appHome = makeVault({}, "app");
+  const found = await findImages(names.map((n) => `![[${n}]]`).join("\n"), join(root, "n.md"), root);
+  assert.equal([...found.values()].filter((v) => v.src).length, 50);
+  assert.match(found.get("i51.png").error, /over 50/);
+});
+
+test("images: the panel shows the note's image, and one added later when the folder changes", async () => {
+  const root = makeVault({ "ABC-1.md": "---\na: b\n---\nbefore\n\n![[a.png]]\n\nafter" });
+  H.appHome = makeVault({}, "app"); image.shown.length = 0;
+  H.spaces = [space("ABC-1")]; H.props = { vault: root };
+  const view = await mount();
+  await until(() => view.doc.images.size, "first search");
+  render(view);
+  assert.equal(image.shown.length, 0);
+  writeFileSync(join(root, "a.png"), PNG);
+  H.watches.at(-1).fire([join(root, "a.png")]);
+  await until(() => view.doc.images.get("a.png")?.src, "the new image");
+  render(view);
+  assert.match(image.shown.at(-1), /^data\/cx-linked-notes\/images\/\d+-\d+-\d+\.png$/);
+  assert.equal(TextView.last, "\nafter");
 });
